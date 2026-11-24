@@ -676,6 +676,8 @@ class MainWindow(QtWidgets.QMainWindow):
         hb = QtWidgets.QHBoxLayout()
         hb.addWidget(button("Import from PsychoPy Monitor Center", slot=self._import_psychopy,
                             tip="reads width and distance of e.g. OKN_monitors"))
+        hb.addWidget(button("Place photodiode patch…", "primary", self._place_pd,
+                            tip="move the patch under the sensor, live on the stimulus screen"))
         hb.addStretch(1)
         f.addRow(hb)
         self.lbl_geom = QtWidgets.QLabel()
@@ -714,7 +716,7 @@ class MainWindow(QtWidgets.QMainWindow):
         t = QtWidgets.QLabel(
             "<b>Arduino</b> (sketch: File → Show Arduino sketch): TTL pin → OneBox; IR LED driver pin; photodiode "
             "powered from the Arduino.<br><b>Photodiode</b> signal + ground → OneBox ADC, sensor on the patch in "
-            "the bottom-left corner (Between runs show → <i>pd_white</i> to place it).<br><br>"
+            "the bottom-left corner (<i>Place photodiode patch…</i> moves the patch under it).<br><br>"
             "<b>Timing:</b> every frame is drawn, flipped on the vertical refresh and time-stamped; the TTL edge is "
             "sent right after the flip that shows the change. The photodiode in the OneBox gives the true screen "
             "time. Run <i>Sync test</i> once to measure the TTL → light delay of the rig.<br><br>"
@@ -1098,6 +1100,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self.g_dist.setValue(d["distance_cm"])
         self._log("Imported from PsychoPy %s: %s" % (os.path.basename(path), d))
 
+    def _place_pd(self):
+        if not self.win_info.get("open"):
+            r = QtWidgets.QMessageBox.question(self, "Photodiode patch", "Open the stimulus window to see the patch?")
+            if r == QtWidgets.QMessageBox.Yes:
+                self._open_window()
+        d = PdDialog(self)
+        d.exec()
+        self.procs.stim_send("idle", self.c_idle.currentText())
+
     def _toggle_window(self):
         if self.win_info.get("open"):
             self.procs.stim_send("close_window")
@@ -1404,6 +1415,103 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_sketch(self):
         p = theme.resource("arduino")
         QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(p))
+
+
+class PdDialog(QtWidgets.QDialog):
+    """Place the photodiode patch under the sensor: the patch flashes on the stimulus screen while you
+    move it. Position in pixels from the bottom-left corner of the picture (stored as PsychoPy degrees)."""
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self.setWindowTitle("Place the photodiode patch")
+        g = main._geom_from_ui()
+        self.W, self.H, self.ppd = g.width_px, g.height_px, g.ppd
+        x, y, d = g.pd_px()
+        lay = QtWidgets.QVBoxLayout(self)
+        t = QtWidgets.QLabel("The patch flashes white / black on the stimulus screen. Move it until it sits fully "
+                             "under the sensor (arrow keys: 1 px, Shift: 10 px; + / - change the size). A patch a bit "
+                             "larger than the sensor is fine - it may run off the screen edge.")
+        t.setWordWrap(True)
+        lay.addWidget(t)
+        f = QtWidgets.QFormLayout()
+        self.sx, self.sy, self.sd = QtWidgets.QSpinBox(), QtWidgets.QSpinBox(), QtWidgets.QSpinBox()
+        for sp, lo, hi in ((self.sx, -200, self.W + 200), (self.sy, -200, self.H + 200), (self.sd, 4, 600)):
+            sp.setRange(lo, hi)
+            sp.setSuffix(" px")
+            sp.valueChanged.connect(self._apply)
+        self.sx.blockSignals(True)
+        self.sy.blockSignals(True)
+        self.sx.setValue(int(round(x + self.W / 2)))
+        self.sy.setValue(int(round(y + self.H / 2)))
+        self.sd.blockSignals(True)
+        self.sd.setValue(int(round(d)))
+        for sp in (self.sx, self.sy, self.sd):
+            sp.blockSignals(False)
+        f.addRow("Centre from the left edge", self.sx)
+        f.addRow("Centre from the bottom edge", self.sy)
+        f.addRow("Diameter", self.sd)
+        lay.addLayout(f)
+        hb = QtWidgets.QHBoxLayout()
+        hb.addWidget(button("Into the corner", slot=self._corner, tip="centre 30 px from both edges, 70 px wide"))
+        hb.addWidget(button("PsychoPy position", slot=self._legacy, tip="(-78, -42) deg, 5 deg - as the old files"))
+        self.cb_flash = QtWidgets.QCheckBox("Flash")
+        self.cb_flash.setChecked(True)
+        self.cb_flash.toggled.connect(self._idle)
+        hb.addWidget(self.cb_flash)
+        hb.addStretch(1)
+        lay.addLayout(hb)
+        self.lbl = QtWidgets.QLabel()
+        self.lbl.setProperty("muted", True)
+        lay.addWidget(self.lbl)
+        bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok)
+        bb.accepted.connect(self.accept)
+        lay.addWidget(bb)
+        self._idle()
+        self._apply()
+
+    def _idle(self):
+        self.main.procs.stim_send("idle", "pd_flash" if self.cb_flash.isChecked() else "pd_white")
+
+    def _corner(self):
+        self.sx.setValue(30)
+        self.sy.setValue(30)
+        self.sd.setValue(70)
+
+    def _legacy(self):
+        self.sx.setValue(int(round(-78 * self.ppd + self.W / 2)))
+        self.sy.setValue(int(round(-42 * self.ppd + self.H / 2)))
+        self.sd.setValue(int(round(5 * self.ppd)))
+
+    def _apply(self, *a):
+        m = self.main
+        xd = (self.sx.value() - self.W / 2) / self.ppd
+        yd = (self.sy.value() - self.H / 2) / self.ppd
+        dd = self.sd.value() / self.ppd
+        for sp, v in ((m.g_pdx, xd), (m.g_pdy, yd), (m.g_pds, dd)):
+            sp.blockSignals(True)
+            sp.setValue(v)
+            sp.blockSignals(False)
+        m._geom_changed()
+        self.lbl.setText("= (%.2f, %.2f) deg, %.2f deg wide (PsychoPy degrees, %.2f px/deg)" % (xd, yd, dd, self.ppd))
+
+    def keyPressEvent(self, ev):
+        st = 10 if ev.modifiers() & QtCore.Qt.ShiftModifier else 1
+        k = ev.key()
+        if k == QtCore.Qt.Key_Left:
+            self.sx.setValue(self.sx.value() - st)
+        elif k == QtCore.Qt.Key_Right:
+            self.sx.setValue(self.sx.value() + st)
+        elif k == QtCore.Qt.Key_Up:
+            self.sy.setValue(self.sy.value() + st)
+        elif k == QtCore.Qt.Key_Down:
+            self.sy.setValue(self.sy.value() - st)
+        elif k in (QtCore.Qt.Key_Plus, QtCore.Qt.Key_Equal):
+            self.sd.setValue(self.sd.value() + 2 * st)
+        elif k == QtCore.Qt.Key_Minus:
+            self.sd.setValue(self.sd.value() - 2 * st)
+        else:
+            super().keyPressEvent(ev)
 
 
 # ====================================================================== entry

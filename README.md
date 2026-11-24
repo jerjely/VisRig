@@ -26,7 +26,7 @@ Upload the rig sketch to the rig Arduino once: **Rig setup → Upload firmware�
 
 ## How a session runs
 
-1. **Rig setup** (once): choose the stimulus monitor, *fullscreen*, and **Open stimulus window**; the refresh rate is measured. Check the picture width (lit area, cm) and eye distance (15 cm), or **Import from PsychoPy Monitor Center** (e.g. `OKN_monitors`). Set *Between runs show* → *pd_white* to place the photodiode on its patch. Connect the Arduino and send a **TTL test pulse**; run **Sync test** once and record it to measure the TTL → light delay.
+1. **Rig setup** (once): choose the stimulus monitor, *fullscreen*, and **Open stimulus window**; the refresh rate is measured. Check the picture width (lit area, cm) and eye distance (15 cm), or **Import from PsychoPy Monitor Center** (e.g. `OKN_monitors`). Press **Place photodiode patch…**: the patch flashes on the stimulus screen and the arrow keys move it under the sensor (or *Into the corner*); the position is saved. Connect the Arduino and send a **TTL test pulse**; run **Sync test** once and record it to measure the TTL → light delay.
 2. **Experiment tab**: enter mouse and session, **Start camera**, **Draw ROI** around the eye (needed: the black background is darker than the pupil), check the ellipse sits on the pupil, switch the **IR LED** on.
 3. **Probe tab**: enter the angle and the manipulator distance (and the entry point for the atlas views).
 4. **Stimuli tab**: for the SC battery, find the receptive field with the spot finder and set the location rows.

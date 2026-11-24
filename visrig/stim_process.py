@@ -318,6 +318,8 @@ class Engine:
             fr = Frame((Prim("fill", color=(-1.0, -1.0, -1.0)),), False, False)
         elif m == "pd_white":
             fr = Frame((), False, True)
+        elif m == "pd_flash":                       # placing the photodiode: patch flashes at 2 Hz
+            fr = Frame((), False, int(time.perf_counter() * 4) % 2 == 0)
         elif m == "grid":
             fr = Frame(self._grid_prims(), False, True)
         else:
