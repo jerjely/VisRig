@@ -7,6 +7,8 @@ Rig controller for visual Neuropixels recordings. One desktop app runs the visua
 - **Pupil**: dark-pupil detection (threshold, opening, convex hull, ellipse fit) live on every camera frame, no neural network. It shows diameter, centre, whether the eye is moving (and which way) and whether the pupil is dilating or constricting, with 30 s traces and the TTL underneath. Blinks and half-closed lids come out as "lost". The video and a per-frame CSV are recorded during each run, on the same PC clock as the stimulus.
 - **Locations and RF spot finder**: the SC battery's location table (`stim_sequence.xlsx` layout) is edited in the app - load / save .xlsx, add rows. To centre the stimuli on the recorded cells, drag a flashing spot on a map of the screen (it appears on the stimulus monitor), watch the responses in Open Ephys and copy its azimuth / elevation to a row.
 - **Probe**: angled-insertion planner, a simpler [Pinpoint](https://www.braininitiative.org/toolmakers/resources/pinpoint/). Entry point (from bregma), angle from horizontal, direction and the manipulator distance give the depth below the surface and the tip of every shank (same formulas as the NPX angled distance calculator); or give a target and it sets entry and distance. Coronal, sagittal and top views show the 4 shanks and the recorded span; with the Allen CCF atlas (downloaded once, ~30 MB) it names the region at each tip and along the recorded span. The probe numbers are saved with every run.
+- **Arduino firmware from the app**: Tools → *Arduino firmware* writes the rig sketch with your pin numbers (or the tester sketch), compiles and uploads it with arduino-cli - the one inside an installed Arduino IDE 2, or one VisRig downloads from arduino.cc on request. The board core is installed the first time (asked). *Save .ino* gives the sketch for the Arduino IDE instead.
+- **Sync tester**: without the OneBox, a second Arduino with the tester sketch stands in for its ADC: rig Arduino TTL pin → tester D2, photodiode signal → tester A0, grounds together. Tools → *Sync tester* shows the photodiode trace and TTL, the TTL → light delay (µs time stamps), and compares a run's `_ttl.csv` with what the tester saw: missing / extra TTL edges, timing jitter of the TTL sends and the monitor's flip → light delay.
 - **Calibration**: hold a ruler at the eye, record a short clip, scrub to a sharp frame, click two marks → pixels per mm. Pupil size is then shown and plotted in mm.
 - **Arduino**: TTL (G/H, same bytes as the PsychoPy experiments), IR LED (I/O), powers the photodiode.
 
@@ -20,7 +22,7 @@ Download from the [latest release](https://github.com/jerjely/VisRig/releases/la
 | Mac with an M-series chip | `VisRig-<version>-macOS-AppleSilicon.pkg` | Open it. If macOS blocks it: **System Settings → Privacy & Security → Open Anyway**. |
 | Mac with an Intel chip | `VisRig-<version>-macOS-Intel.pkg` | Same as above. |
 
-Upload [`arduino/visrig_ttl/visrig_ttl.ino`](arduino/visrig_ttl/visrig_ttl.ino) to the rig Arduino once, with the Arduino IDE. **Set the TTL and IR LED pin numbers at the top of the sketch first.** An old sketch that only knows G/H still gives the TTL, but the IR LED buttons need this one.
+Upload the rig sketch to the rig Arduino once: **Rig setup → Upload firmware…** (set the TTL and IR LED pins there), or open [`arduino/visrig_ttl/visrig_ttl.ino`](arduino/visrig_ttl/visrig_ttl.ino) in the Arduino IDE and set the pins at the top. An old sketch that only knows G/H still gives the TTL, but the IR LED buttons need this one.
 
 ## How a session runs
 

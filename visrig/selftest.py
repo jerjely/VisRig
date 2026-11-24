@@ -123,6 +123,27 @@ def _probe(log):
     log.check(len(tips) == 4 and abs(np.linalg.norm(tips[0] - tips[3]) - 750) < 1e-6, "4 shanks, 250 um apart")
 
 
+def _sync(log):
+    log.w("Sync tester and firmware")
+    from . import firmware as fw
+    from . import synctest as st
+    r, t = fw.render("rig", {"ttl_pin": 7}), fw.render("tester")
+    log.check("TTL_PIN      = 7;" in r and r.count("{") == r.count("}") and t.count("{") == t.count("}"),
+              "sketches generated with the chosen pins")
+    rng = np.random.default_rng(0)
+    flip = np.cumsum(rng.uniform(0.2, 1.0, 40)) + 100
+    sent = flip + 0.0002
+    lev = np.array([1, 0] * 20)
+    ar = (sent + 0.001 - 100) * (1 + 30e-6) + 5.0
+    pd = (flip + 0.012 - 100) * (1 + 30e-6) + 5.0
+    ttl, pdl = list(zip(ar, lev)), list(zip(pd, lev))
+    s = st.delay_stats(st.pair_edges(ttl, pdl))
+    c = st.compare_run(list(zip(sent, flip, lev)), ttl[:5] + ttl[6:], pdl)
+    log.check(abs(s["all"]["mean_ms"] - 10.8) < 0.2 and c.get("missing") == 1 and c["send_jitter_sd_ms"] < 0.05,
+              "TTL -> light delay %.1f ms, 1 missing edge found, jitter %.3f ms" % (s["all"]["mean_ms"],
+                                                                                    c["send_jitter_sd_ms"]))
+
+
 def _render(log):
     log.w("Shader")
     from .geometry import Geometry
@@ -288,6 +309,7 @@ def run_selftest(out_path):
     try:
         path = _stimuli(log)
         _probe(log)
+        _sync(log)
         _render(log)
         _pupil(log)
         _gui(log)

@@ -17,6 +17,8 @@ datas = [
     (os.path.join(ROOT, "assets", "icon", "visrig_512.png"), os.path.join("assets", "icon")),
     (os.path.join(ROOT, "assets", "icon", "visrig.ico"), os.path.join("assets", "icon")),
     (os.path.join(ROOT, "arduino", "visrig_ttl", "visrig_ttl.ino"), os.path.join("arduino", "visrig_ttl")),
+    (os.path.join(ROOT, "arduino", "visrig_tester", "visrig_tester.ino"), os.path.join("arduino", "visrig_tester")),
+    (os.path.join(ROOT, "examples", "stim_sequence.xlsx"), "examples"),
     (os.path.join(ROOT, "examples", "stim_sequence_example.csv"), "examples"),
     (os.path.join(ROOT, "README.md"), "."),
     (os.path.join(ROOT, "LICENSE"), "."),

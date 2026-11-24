@@ -153,6 +153,9 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("Quit", self.close)
         t = mb.addMenu("&Tools")
         t.addAction("Pupil scale calibration (ruler)…", self._calibrate)
+        t.addSeparator()
+        t.addAction("Arduino firmware (upload sketches)…", lambda: self._firmware("rig"))
+        t.addAction("Sync tester (second Arduino as the OneBox)…", self._sync_tester)
         h = mb.addMenu("&Help")
         h.addAction("About VisRig", lambda: QtWidgets.QMessageBox.about(
             self, "VisRig", "<b>VisRig %s</b><br>%s<br><br>Stimuli on the second monitor, TTL and photodiode to "
@@ -695,6 +698,10 @@ class MainWindow(QtWidgets.QMainWindow):
         hb.addWidget(self.b_ser)
         hb.addWidget(button("TTL test pulse", slot=lambda: self.procs.stim_send("ttl_test", 0.5),
                             tip="0.5 s TTL high - check it arrives in Open Ephys"))
+        hb.addWidget(button("Upload firmware…", slot=lambda: self._firmware("rig"),
+                            tip="compile and upload the rig sketch with your pin numbers (arduino-cli)"))
+        hb.addWidget(button("Sync tester…", slot=self._sync_tester,
+                            tip="a second Arduino standing in for the OneBox, to check TTLs and timing"))
         hb.addStretch(1)
         f.addRow(hb)
         self.lbl_ser = QtWidgets.QLabel("not connected")
@@ -1162,6 +1169,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.calib.show()
         self.calib.raise_()
 
+    def _firmware(self, kind):
+        from .tools import FirmwareDialog
+        d = FirmwareDialog(self, kind)
+        d.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        d.show()
+
+    def _sync_tester(self):
+        from .tools import SyncTesterDialog
+        if getattr(self, "tester", None) is None:
+            self.tester = SyncTesterDialog(self)
+            self.tester.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+            self.tester.destroyed.connect(lambda *_: setattr(self, "tester", None))
+        self.tester.show()
+        self.tester.raise_()
+
     def _calib_applied(self, v):
         self.sp_pxmm.setValue(v)
         self._log("Pupil scale set: %.3f px per mm" % v)
@@ -1380,7 +1402,7 @@ class MainWindow(QtWidgets.QMainWindow):
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(d))
 
     def _show_sketch(self):
-        p = theme.resource("arduino", "visrig_ttl")
+        p = theme.resource("arduino")
         QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(p))
 
 
