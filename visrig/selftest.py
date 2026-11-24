@@ -413,16 +413,19 @@ def _naming(log):
     for suf in ("_events.csv", ".avi"):
         open(b1 + suf, "w").close()
     open(os.path.join(folder, "2026_07_30_Thy1GCaMP3_WT_SC_BW_B1_events.csv"), "w").close()
-    b2 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "C", "rfm", day)
     b3 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "BW", "baden", day)
     g1 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "BW", "grating", day)
     p1 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "C", "sc_battery", day)
     s1 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "C", "spontaneous", day)
-    ok = ok and [os.path.basename(x) for x in (b2, b3, g1, p1, s1)] == [
-        "2026_07_30_Thy1GCaMP3_WT_SC_C_RFM2", "2026_07_30_Thy1GCaMP3_WT_SC_BW_B2",
+    open(os.path.join(folder, "2026_07_30_Thy1GCaMP3_WT_SC_C_RFM1_events.csv"), "w").close()
+    b2 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "C", "rfm", day)
+    px = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "PTX", "rfm", day)
+    ok = ok and [os.path.basename(x) for x in (b2, px, b3, g1, p1, s1)] == [
+        "2026_07_30_Thy1GCaMP3_WT_SC_C_RFM2", "2026_07_30_Thy1GCaMP3_WT_SC_PTX_RFM1",
+        "2026_07_30_Thy1GCaMP3_WT_SC_BW_B2",
         "2026_07_30_Thy1GCaMP3_WT_SC_BW_G1", "2026_07_30_Thy1GCaMP3_WT_SC_C_P1", "2026_07_30_Thy1GCaMP3_WT_SC_C_S1"]
-    log.check(ok, "file names: 2026_07_30_Thy1GCaMP3_WT_SC_RFM1, then C_RFM2, BW_B2, BW_G1, C_P1, C_S1 "
-                  "(numbered per animal and stimulus; 'BW' is not read as Baden)")
+    log.check(ok, "file names: 2026_07_30_Thy1GCaMP3_WT_SC_RFM1; C_RFM1 -> C_RFM2; PTX_RFM1 (each treatment "
+                  "starts at 1); BW_B1 -> BW_B2; BW_G1, C_P1, C_S1")
 
 
 def _spot_and_camera(log):
