@@ -63,6 +63,34 @@ def stim_main(cmd_q, msg_q, shared, log_path=None):
             pass
 
 
+LOOM_HOLD = 0.5          # s at the start and end size, as the SC battery's looms
+
+
+def spot_diameter(sp, t):
+    """RF spot finder: (diameter deg, colour) of the spot t s after it was (re)started, or None = not shown.
+    flash: diam, black/white alternating at hz; black/white: steady;
+    loom black/white: hold at 'start' deg, grow linearly to diam over 'grow' s, hold, then grey until the
+    next loom ('every' s from loom start, at least the loom itself + 0.5 s)."""
+    mode = sp.get("mode", "flash")
+    diam = float(sp.get("diam", 10.0))
+    if mode == "flash":
+        hz = float(sp.get("hz", 1.0)) or 1.0
+        return diam, (1.0 if int(t * hz * 2) % 2 == 0 else -1.0)
+    if mode.startswith("loom"):
+        c = 1.0 if "white" in mode else -1.0
+        d0, grow = float(sp.get("start", 2.0)), max(0.05, float(sp.get("grow", 1.0)))
+        length = 2 * LOOM_HOLD + grow
+        tt = t % max(float(sp.get("every", 3.0)), length + 0.5)
+        if tt < LOOM_HOLD:
+            return d0, c
+        if tt < LOOM_HOLD + grow:
+            return d0 + (diam - d0) * (tt - LOOM_HOLD) / grow, c
+        if tt < length:
+            return diam, c
+        return None
+    return diam, (1.0 if mode == "white" else -1.0)
+
+
 class Engine:
     def __init__(self, cmd_q, msg_q, shared):
         self.cmd_q, self.msg_q, self.shared = cmd_q, msg_q, shared
@@ -199,7 +227,13 @@ class Engine:
         self.idle_mode = mode
 
     def cmd_spot(self, spec):
-        """Show (dict) or hide (None) the RF spot-finder spot between runs."""
+        """Show (dict) or hide (None) the RF spot-finder spot between runs. A loom restarts when the mode,
+        its timing or the position changes (so it always starts small where you just put it)."""
+        key = None if not spec else (spec.get("mode"), spec.get("azi"), spec.get("ele"), spec.get("diam"),
+                                     spec.get("start"), spec.get("grow"), spec.get("every"))
+        if key != getattr(self, "_spot_key", None):
+            self._spot_key = key
+            self._spot_t0 = time.perf_counter()
         self.spot = spec
 
     def cmd_open_window(self, monitor_index, mode, gdict, assume_fps=0.0):
@@ -368,14 +402,11 @@ class Engine:
             fr = Frame((), False, False)
         if self.spot:
             sp = self.spot
-            mode = sp.get("mode", "flash")
-            if mode == "flash":
-                hz = float(sp.get("hz", 1.0)) or 1.0
-                c = 1.0 if int(time.perf_counter() * hz * 2) % 2 == 0 else -1.0
-            else:
-                c = 1.0 if mode == "white" else -1.0
-            fr = Frame(tuple(fr.prims) + (Prim("ellipse", float(sp["azi"]), float(sp["ele"]), float(sp["diam"]),
-                                               float(sp["diam"]), 0.0, (c, c, c)),), False, fr.pd)
+            d = spot_diameter(sp, time.perf_counter() - getattr(self, "_spot_t0", 0.0))
+            if d is not None:
+                diam, c = d
+                fr = Frame(tuple(fr.prims) + (Prim("ellipse", float(sp["azi"]), float(sp["ele"]), diam, diam, 0.0,
+                                                   (c, c, c)),), False, fr.pd)
         self.renderer.draw(fr)
         return self._flip()
 

@@ -294,6 +294,7 @@ class LocationTable(QtWidgets.QWidget):
 class ScreenMap(QtWidgets.QWidget):
     """The stimulus screen in degrees: grid, the table's locations and a spot you can drag."""
     moved = QtCore.Signal(float, float)
+    enter = QtCore.Signal()                 # Enter / Return pressed: use the spot position
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -394,6 +395,9 @@ class ScreenMap(QtWidgets.QWidget):
         step = 5.0 if ev.modifiers() & QtCore.Qt.ShiftModifier else 1.0
         d = {QtCore.Qt.Key_Left: (-step, 0), QtCore.Qt.Key_Right: (step, 0), QtCore.Qt.Key_Up: (0, step),
              QtCore.Qt.Key_Down: (0, -step)}.get(ev.key())
+        if ev.key() in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+            self.enter.emit()
+            return
         if d is None:
             return super().keyPressEvent(ev)
         self.spot[0] += d[0]

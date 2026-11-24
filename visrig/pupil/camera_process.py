@@ -96,6 +96,18 @@ def camera_main(cmd_q, out_q, shared):
             pass
 
 
+def soft_lut(brightness=0, contrast=1.0, gamma=1.0):
+    """8-bit lookup table: gamma (> 1 brightens the dark parts), then contrast about mid-grey, then brightness.
+    None when it would change nothing."""
+    brightness, contrast, gamma = float(brightness), float(contrast), float(gamma)
+    if brightness == 0 and abs(contrast - 1) < 1e-6 and abs(gamma - 1) < 1e-6:
+        return None
+    x = np.arange(256, dtype=np.float64) / 255.0
+    y = x ** (1.0 / max(gamma, 1e-3))
+    y = (y - 0.5) * contrast + 0.5 + brightness / 255.0
+    return np.clip(np.round(y * 255.0), 0, 255).astype(np.uint8)
+
+
 class CameraWorker:
     def __init__(self, cmd_q, out_q, shared):
         self.cmd_q, self.out_q, self.shared = cmd_q, out_q, shared
@@ -169,6 +181,7 @@ class CameraWorker:
                          "width": int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
                          "height": int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
                          "fps_set": float(cap.get(cv2.CAP_PROP_FPS) or 0)}
+            self.send("camera_props", {"values": self._read_props(), "defaults": True})
         self.grab.start()
         self.fps_t = []
         self.det.prev = None
@@ -204,12 +217,71 @@ class CameraWorker:
                 setattr(self.kin, k, float(params[k]))
         if "show_mask" in params:
             self.show_mask = bool(params["show_mask"])
+        if "soft" in params:
+            self.soft_lut = soft_lut(**(params["soft"] or {}))
+
+    PROPS = {"exposure": cv2.CAP_PROP_EXPOSURE, "gain": cv2.CAP_PROP_GAIN, "brightness": cv2.CAP_PROP_BRIGHTNESS,
+             "contrast": cv2.CAP_PROP_CONTRAST, "gamma": cv2.CAP_PROP_GAMMA, "saturation": cv2.CAP_PROP_SATURATION,
+             "sharpness": cv2.CAP_PROP_SHARPNESS, "focus": cv2.CAP_PROP_FOCUS, "autofocus": cv2.CAP_PROP_AUTOFOCUS,
+             "auto_exposure": cv2.CAP_PROP_AUTO_EXPOSURE}
+
+    def _auto_exposure_value(self, on):
+        """Auto exposure on/off in the convention of the driver in use."""
+        be = ""
+        try:
+            be = self.cap.getBackendName().upper()
+        except Exception:
+            pass
+        if "DSHOW" in be:
+            return 1.0 if on else 0.0
+        return 0.75 if on else 0.25            # V4L2 / MSMF convention
+
+    def _read_props(self):
+        out = {}
+        if not isinstance(self.cap, cv2.VideoCapture):
+            return out
+        for k, pid in self.PROPS.items():
+            if k == "auto_exposure":
+                continue
+            try:
+                v = float(self.cap.get(pid))
+            except Exception:
+                v = None
+            out[k] = v
+        return out
 
     def cmd_camera_prop(self, prop, value):
-        if self.cap is not None:
-            ids = {"exposure": cv2.CAP_PROP_EXPOSURE, "gain": cv2.CAP_PROP_GAIN,
-                   "brightness": cv2.CAP_PROP_BRIGHTNESS, "settings": cv2.CAP_PROP_SETTINGS}
-            self.cap.set(ids[prop], float(value))
+        """Single property; 'settings' opens the driver's own dialog."""
+        if prop == "settings":
+            if isinstance(self.cap, cv2.VideoCapture):
+                self.cap.set(cv2.CAP_PROP_SETTINGS, 1)
+            return
+        self.cmd_camera_props({prop: value})
+
+    def cmd_camera_props(self, props):
+        """Set several camera properties, then report what the camera now says."""
+        if not isinstance(self.cap, cv2.VideoCapture):
+            self.send("camera_props", {"values": {}, "requested": props, "sim": True})
+            return
+        req = {}
+        for k, v in (props or {}).items():
+            pid = self.PROPS.get(k)
+            if pid is None or v is None:
+                continue
+            if k == "auto_exposure":
+                if v in ("on", "off"):
+                    self.cap.set(pid, self._auto_exposure_value(v == "on"))
+                    req[k] = v
+                continue
+            try:
+                self.cap.set(pid, float(v))
+                req[k] = float(v)
+            except Exception:
+                pass
+        self.send("camera_props", {"values": self._read_props(), "requested": req})
+
+    def cmd_camera_read(self):
+        self.send("camera_props", {"values": self._read_props()})
 
     def cmd_rec_start(self, base):
         self.cmd_rec_stop()
@@ -266,6 +338,9 @@ class CameraWorker:
 
     def process(self, n, t, cam_ms, frame):
         gray = frame if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        lut = getattr(self, "soft_lut", None)
+        if lut is not None:                      # software brightness / contrast / gamma
+            gray = cv2.LUT(gray, lut)
         res = self.det.process(gray, want_mask=self.show_mask)
         kin = self.kin.update(t, res)
         ttl = int(self.shared["ttl"].value)

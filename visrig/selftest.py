@@ -386,7 +386,22 @@ def _processes(log, frames_path):
         sp.terminate()
 
 
+def _spot_and_camera(log):
+    from .stim_process import spot_diameter
+    sp = {"mode": "loom black", "diam": 40.0, "start": 2.0, "grow": 1.0, "every": 3.0}
+    ds = [spot_diameter(sp, t) for t in (0.2, 1.0, 1.75, 2.2, 3.2)]
+    log.check(ds[0] == (2.0, -1.0) and abs(ds[1][0] - 21.0) < 1e-6 and ds[2] == (40.0, -1.0) and ds[3] is None
+              and ds[4] == (2.0, -1.0) and spot_diameter(dict(sp, mode="loom white"), 0.2)[1] == 1.0,
+              "RF spot finder loom: 2 deg, grows to 40 deg in 1 s, holds, grey, repeats every 3 s")
+    from .pupil.camera_process import soft_lut
+    lut = soft_lut(gamma=2.0)
+    log.check(soft_lut() is None and lut[0] == 0 and lut[255] == 255 and lut[64] > 120
+              and soft_lut(brightness=20)[100] == 120 and soft_lut(contrast=2.0)[64] < 10,
+              "software camera adjustment: gamma lifts the dark parts, brightness offsets, contrast stretches")
+
+
 def _gui(log):
+    _spot_and_camera(log)
     log.w("GUI")
     try:
         from PySide6 import QtWidgets

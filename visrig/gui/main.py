@@ -388,35 +388,6 @@ class MainWindow(QtWidgets.QMainWindow):
             wd.valueChanged.connect(self._det_changed)
         self.sp_pxmm.valueChanged.connect(self._det_changed)
         tb.addTab(w, "Movement")
-        # camera
-        w = QtWidgets.QWidget()
-        fl = QtWidgets.QFormLayout(w)
-        self.sp_cam = QtWidgets.QSpinBox()
-        self.sp_cam.setRange(-1, 20)
-        self.sp_cam.setSpecialValueText("simulated eye")
-        self.sp_cw = QtWidgets.QSpinBox()
-        self.sp_cw.setRange(0, 4096)
-        self.sp_ch = QtWidgets.QSpinBox()
-        self.sp_ch.setRange(0, 4096)
-        self.sp_cfps = QtWidgets.QSpinBox()
-        self.sp_cfps.setRange(0, 1000)
-        self.c_back = QtWidgets.QComboBox()
-        self.c_back.addItems(["auto", "dshow", "msmf", "any"])
-        hz = QtWidgets.QHBoxLayout()
-        hz.addWidget(self.sp_cw)
-        hz.addWidget(QtWidgets.QLabel("×"))
-        hz.addWidget(self.sp_ch)
-        hz.addWidget(QtWidgets.QLabel("at"))
-        hz.addWidget(self.sp_cfps)
-        hz.addWidget(QtWidgets.QLabel("fps"))
-        fl.addRow("Camera index", self.sp_cam)
-        fl.addRow("Size (0 = camera default)", hz)
-        fl.addRow("Driver", self.c_back)
-        fl.addRow("", button("Play a recorded eye video…", slot=self._open_video,
-                             tip="run an existing .avi through the tracker to tune the detection"))
-        fl.addRow("", button("Camera driver settings…", slot=lambda: self.procs.cam_send("camera_prop", "settings", 1),
-                             tip="exposure, gain … (DirectShow cameras on Windows)"))
-        tb.addTab(w, "Camera")
         return tb
 
     # ------------------------------------------------------------------ stimuli tab
@@ -480,22 +451,47 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_spotd.setSuffix(" deg")
         self.sp_spotd.valueChanged.connect(lambda *_: self._spot_send())
         self.c_spotm = QtWidgets.QComboBox()
-        self.c_spotm.addItems(["flash", "black", "white"])
+        self.c_spotm.addItems(["flash", "loom black", "loom white", "black", "white"])
         self.c_spotm.currentTextChanged.connect(lambda *_: self._spot_send())
-        self.sp_spothz = QtWidgets.QDoubleSpinBox()
-        self.sp_spothz.setRange(0.1, 10)
-        self.sp_spothz.setValue(1.0)
-        self.sp_spothz.setSuffix(" Hz")
-        self.sp_spothz.valueChanged.connect(lambda *_: self._spot_send())
+
+        def dspin(lo, hi, val, suf, step, dec=2):
+            w = QtWidgets.QDoubleSpinBox()
+            w.setRange(lo, hi)
+            w.setDecimals(dec)
+            w.setSingleStep(step)
+            w.setValue(val)
+            w.setSuffix(suf)
+            w.valueChanged.connect(lambda *_: self._spot_send())
+            return w
+        self.sp_spothz = dspin(0.1, 10, 1.0, " Hz", 0.5)
+        self.sp_loom0 = dspin(0.5, 60, 2.0, " deg", 1.0, 1)
+        self.sp_loomg = dspin(0.1, 10, 1.0, " s", 0.1)
+        self.sp_loomev = dspin(1.0, 30, 3.0, " s", 0.5, 1)
+        self.sp_loom0.setToolTip("size at the start of the loom; it grows to 'Diameter'")
+        self.sp_loomev.setToolTip("one loom every this many seconds (hold 0.5 s, grow, hold 0.5 s, then grey)")
         fl = QtWidgets.QFormLayout()
-        fl.addRow("Diameter", self.sp_spotd)
+        self.spot_form = fl
         fl.addRow("Spot", self.c_spotm)
+        fl.addRow("Diameter", self.sp_spotd)
         fl.addRow("Flash rate", self.sp_spothz)
+        fl.addRow("Loom from", self.sp_loom0)
+        fl.addRow("Grow time", self.sp_loomg)
+        fl.addRow("Loom every", self.sp_loomev)
         c.addWidget(self.cb_spot)
         c.addLayout(fl)
-        c.addWidget(button("→ Selected row (azi, ele)", "primary", self._spot_to_row))
-        c.addWidget(button("→ All rows", slot=lambda: self._spot_to_row(all_rows=True)))
-        c.addWidget(button("Spot to selected row", slot=self._row_to_spot))
+        self.b_spot_row = button("Set azi, ele of the selected row here", "primary", self._spot_to_row,
+                                 tip="copies the spot's current position into the selected location row "
+                                     "(Enter in the map does the same)")
+        c.addWidget(self.b_spot_row)
+        c.addWidget(button("+ New row here", slot=self._spot_new_row,
+                           tip="adds a location row at the spot's current position"))
+        hb = QtWidgets.QHBoxLayout()
+        hb.addWidget(button("→ All rows", slot=lambda: self._spot_to_row(all_rows=True),
+                            tip="sets azi, ele of every row to the spot's position"))
+        hb.addWidget(button("Spot to row", slot=self._row_to_spot, tip="moves the spot to the selected row"))
+        c.addLayout(hb)
+        self.map.enter.connect(self._spot_to_row)
+        self._spot_mode_rows()
         n = QtWidgets.QLabel("No TTL is sent. The spot is hidden during runs.")
         n.setProperty("muted", True)
         n.setWordWrap(True)
@@ -508,13 +504,25 @@ class MainWindow(QtWidgets.QMainWindow):
     def _loc_table(self):
         return self.form.widgets.get("locations")
 
+    def _spot_mode_rows(self):
+        m = self.c_spotm.currentText()
+        loom = m.startswith("loom")
+        self.spot_form.setRowVisible(self.sp_spothz, m == "flash")
+        for w in (self.sp_loom0, self.sp_loomg, self.sp_loomev):
+            self.spot_form.setRowVisible(w, loom)
+        self.spot_form.labelForField(self.sp_spotd).setText("Diameter (end)" if loom else "Diameter")
+
     def _spot_send(self):
+        if hasattr(self, "spot_form"):
+            self._spot_mode_rows()
         a, e, _ = self.map.spot
         self.map.spot[2] = self.sp_spotd.value()
         self.map.update()
         show = self.cb_spot.isChecked() and self.spot_box.isVisible() and not self.running
         self.procs.stim_send("spot", {"azi": a, "ele": e, "diam": self.sp_spotd.value(),
-                                      "mode": self.c_spotm.currentText(), "hz": self.sp_spothz.value()}
+                                      "mode": self.c_spotm.currentText(), "hz": self.sp_spothz.value(),
+                                      "start": self.sp_loom0.value(), "grow": self.sp_loomg.value(),
+                                      "every": self.sp_loomev.value()}
                              if show else None)
         if show and not self.win_info.get("open"):
             self.status.showMessage("Open the stimulus window (Rig setup) to see the spot", 5000)
@@ -524,11 +532,28 @@ class MainWindow(QtWidgets.QMainWindow):
         if t is None:
             return
         a, e, _ = self.map.spot
-        rows = range(len(t.rows())) if all_rows else [t.current()]
-        for r in rows:
+        rows = t.rows()
+        if not rows:
+            return self._spot_new_row()
+        cur = t.current()
+        if cur < 0:                                   # nothing selected: take the first row
+            cur = 0
+            t.t.selectRow(0)
+        sel = range(len(rows)) if all_rows else [cur]
+        for r in sel:
             t.set_cell(r, "azi", a)
             t.set_cell(r, "ele", e)
         self._update_map()
+        who = "all rows" if all_rows else str(rows[cur].get("stimID") or "row %d" % (cur + 1))
+        self.status.showMessage("%s: azi %g, ele %g" % (who, a, e), 6000)
+        self._log("Spot position -> %s: azi %g, ele %g" % (who, a, e))
+
+    def _spot_new_row(self):
+        t = self._loc_table()
+        if t is None:
+            return
+        t._add()
+        self._spot_to_row()
 
     def _row_to_spot(self):
         t = self._loc_table()
@@ -715,6 +740,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_ser.setProperty("muted", True)
         f.addRow(self.lbl_ser)
         col2.addWidget(g)
+        col2.addWidget(self._camera_group())
         g = QtWidgets.QGroupBox("Wiring and timing")
         gl = QtWidgets.QVBoxLayout(g)
         t = QtWidgets.QLabel(
@@ -733,7 +759,202 @@ class MainWindow(QtWidgets.QMainWindow):
         gl.addWidget(t)
         col2.addWidget(g)
         col2.addStretch(1)
-        return w
+        sc = QtWidgets.QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+        sc.setWidget(w)
+        return sc
+
+    # camera properties: name -> (label, step, tooltip)
+    CAM_PROPS = (
+        ("exposure", "Exposure", 1.0, "DirectShow: log2 seconds, e.g. -6 = 1/64 s, -5 = 1/32 s (must stay shorter "
+                                      "than one frame); other drivers: their own units"),
+        ("gain", "Gain", 1.0, "sensor gain; more gain = brighter but noisier"),
+        ("brightness", "Brightness", 1.0, ""),
+        ("contrast", "Contrast", 1.0, ""),
+        ("gamma", "Gamma", 1.0, ""),
+        ("saturation", "Saturation", 1.0, "no effect on IR / monochrome cameras"),
+        ("sharpness", "Sharpness", 1.0, ""),
+        ("focus", "Focus", 1.0, "only with autofocus off"),
+    )
+
+    def _camera_group(self):
+        box = QtWidgets.QWidget()
+        bl = QtWidgets.QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        g = QtWidgets.QGroupBox("Eye camera")
+        fl = QtWidgets.QFormLayout(g)
+        self.sp_cam = QtWidgets.QSpinBox()
+        self.sp_cam.setRange(-1, 20)
+        self.sp_cam.setSpecialValueText("simulated eye")
+        self.sp_cw = QtWidgets.QSpinBox()
+        self.sp_cw.setRange(0, 4096)
+        self.sp_ch = QtWidgets.QSpinBox()
+        self.sp_ch.setRange(0, 4096)
+        self.sp_cfps = QtWidgets.QSpinBox()
+        self.sp_cfps.setRange(0, 1000)
+        self.c_back = QtWidgets.QComboBox()
+        self.c_back.addItems(["auto", "dshow", "msmf", "any"])
+        hz = QtWidgets.QHBoxLayout()
+        hz.addWidget(self.sp_cw)
+        hz.addWidget(QtWidgets.QLabel("×"))
+        hz.addWidget(self.sp_ch)
+        hz.addWidget(QtWidgets.QLabel("at"))
+        hz.addWidget(self.sp_cfps)
+        hz.addWidget(QtWidgets.QLabel("fps"))
+        fl.addRow("Camera index", self.sp_cam)
+        fl.addRow("Size (0 = camera default)", hz)
+        fl.addRow("Driver", self.c_back)
+        hb = QtWidgets.QHBoxLayout()
+        hb.addWidget(button("Start / stop camera", slot=self._toggle_camera))
+        hb.addWidget(button("Play a recorded eye video…", slot=self._open_video,
+                            tip="run an existing .avi through the tracker to tune the detection"))
+        hb.addStretch(1)
+        fl.addRow(hb)
+        bl.addWidget(g)
+        # image adjustments
+        g = QtWidgets.QGroupBox("Camera image (applied live - watch the preview on the Experiment tab)")
+        gl = QtWidgets.QGridLayout(g)
+        self.cam_spin, self.cam_now = {}, {}
+        self.cam_overrides = {}           # properties changed by you, re-applied whenever the camera opens
+        self.cam_defaults = {}            # what the camera reported before VisRig changed anything
+        self.c_autoexp = QtWidgets.QComboBox()
+        self.c_autoexp.addItems(["camera default", "on", "off (manual exposure)"])
+        self.c_autoexp.currentIndexChanged.connect(self._autoexp_changed)
+        self.c_autofocus = QtWidgets.QComboBox()
+        self.c_autofocus.addItems(["camera default", "on", "off"])
+        self.c_autofocus.currentIndexChanged.connect(self._autofocus_changed)
+        gl.addWidget(QtWidgets.QLabel("Auto exposure"), 0, 0)
+        gl.addWidget(self.c_autoexp, 0, 1, 1, 2)
+        gl.addWidget(QtWidgets.QLabel("Autofocus"), 0, 3)
+        gl.addWidget(self.c_autofocus, 0, 4)
+        for i, (k, lab, step, tip) in enumerate(self.CAM_PROPS):
+            r, c0 = 1 + i // 2, (i % 2) * 3
+            sp = QtWidgets.QDoubleSpinBox()
+            sp.setRange(-100000, 100000)
+            sp.setDecimals(1 if k == "exposure" else 0)
+            sp.setSingleStep(step)
+            sp.setKeyboardTracking(False)
+            sp.setEnabled(False)
+            if tip:
+                sp.setToolTip(tip)
+            sp.valueChanged.connect(lambda v, k=k: self._cam_prop_changed(k, v))
+            self.cam_spin[k] = sp
+            gl.addWidget(QtWidgets.QLabel(lab), r, c0)
+            gl.addWidget(sp, r, c0 + 1)
+        r = 2 + (len(self.CAM_PROPS) - 1) // 2
+        hb = QtWidgets.QHBoxLayout()
+        hb.addWidget(button("Read from camera", slot=lambda: self.procs.cam_send("camera_read")))
+        hb.addWidget(button("Reset to camera values", slot=self._cam_reset,
+                            tip="forget your changes and put back what the camera had when it opened"))
+        hb.addWidget(button("Driver settings…", slot=lambda: self.procs.cam_send("camera_prop", "settings", 1),
+                            tip="the camera's own settings dialog (DirectShow cameras on Windows)"))
+        hb.addStretch(1)
+        gl.addLayout(hb, r, 0, 1, 5)
+        self.lbl_camprops = QtWidgets.QLabel("Start the camera to read its settings. Values the driver ignores "
+                                             "jump back after you change them.")
+        self.lbl_camprops.setWordWrap(True)
+        self.lbl_camprops.setProperty("muted", True)
+        gl.addWidget(self.lbl_camprops, r + 1, 0, 1, 5)
+        # software adjustment
+        sw = QtWidgets.QGroupBox("Software adjustment (when the driver can't do it)")
+        sl = QtWidgets.QFormLayout(sw)
+        self.sp_sbright = QtWidgets.QSpinBox()
+        self.sp_sbright.setRange(-128, 128)
+        self.sp_scontr = QtWidgets.QDoubleSpinBox()
+        self.sp_scontr.setRange(0.2, 8.0)
+        self.sp_scontr.setSingleStep(0.1)
+        self.sp_scontr.setValue(1.0)
+        self.sp_scontr.setSuffix(" ×")
+        self.sp_sgamma = QtWidgets.QDoubleSpinBox()
+        self.sp_sgamma.setRange(0.2, 5.0)
+        self.sp_sgamma.setSingleStep(0.1)
+        self.sp_sgamma.setValue(1.0)
+        self.sp_sgamma.setToolTip("> 1 brightens the dark parts (the eye) without saturating the bright ones")
+        for w_ in (self.sp_sbright, self.sp_scontr, self.sp_sgamma):
+            w_.valueChanged.connect(self._soft_changed)
+        sl.addRow("Brightness", self.sp_sbright)
+        sl.addRow("Contrast", self.sp_scontr)
+        sl.addRow("Gamma", self.sp_sgamma)
+        hb = QtWidgets.QHBoxLayout()
+        hb.addWidget(button("Reset", slot=lambda: (self.sp_sbright.setValue(0), self.sp_scontr.setValue(1.0),
+                                                   self.sp_sgamma.setValue(1.0))))
+        n = QtWidgets.QLabel("Changes the image used for tracking and the recorded video. Prefer exposure, gain and "
+                             "IR light: they add real signal, this only stretches it.")
+        n.setWordWrap(True)
+        n.setProperty("muted", True)
+        hb.addWidget(n, 1)
+        sl.addRow(hb)
+        gl.addWidget(sw, r + 2, 0, 1, 5)
+        bl.addWidget(g)
+        return box
+
+    def _soft_params(self):
+        return {"brightness": self.sp_sbright.value(), "contrast": self.sp_scontr.value(),
+                "gamma": self.sp_sgamma.value()}
+
+    def _soft_changed(self, *a):
+        self.procs.cam_send("set", {"soft": self._soft_params()})
+
+    def _cam_prop_changed(self, k, v):
+        if getattr(self, "_cam_filling", False):
+            return
+        self.cam_overrides[k] = float(v)
+        if k == "exposure" and self.c_autoexp.currentIndex() != 2:
+            self.c_autoexp.blockSignals(True)          # manual exposure needs auto exposure off
+            self.c_autoexp.setCurrentIndex(2)
+            self.c_autoexp.blockSignals(False)
+            self.cam_overrides["auto_exposure"] = "off"
+            self.procs.cam_send("camera_props", {"auto_exposure": "off"})
+        self.procs.cam_send("camera_props", {k: float(v)})
+
+    def _autoexp_changed(self, i):
+        v = [None, "on", "off"][i]
+        if v is None:
+            self.cam_overrides.pop("auto_exposure", None)
+            return
+        self.cam_overrides["auto_exposure"] = v
+        self.procs.cam_send("camera_props", {"auto_exposure": v})
+
+    def _autofocus_changed(self, i):
+        v = [None, 1.0, 0.0][i]
+        if v is None:
+            self.cam_overrides.pop("autofocus", None)
+            return
+        self.cam_overrides["autofocus"] = v
+        self.procs.cam_send("camera_props", {"autofocus": v})
+
+    def _cam_reset(self):
+        self.cam_overrides = {}
+        for cb in (self.c_autoexp, self.c_autofocus):
+            cb.blockSignals(True)
+            cb.setCurrentIndex(0)
+            cb.blockSignals(False)
+        if self.cam_defaults:
+            self.procs.cam_send("camera_props", dict(self.cam_defaults))
+        self._log("Camera settings reset to the values the camera had when it opened")
+
+    def _cam_props_msg(self, d):
+        vals = d.get("values") or {}
+        if d.get("defaults") and not self.cam_defaults:
+            self.cam_defaults = {k: v for k, v in vals.items() if v is not None and k in self.cam_spin}
+        self._cam_filling = True
+        for k, sp in self.cam_spin.items():
+            v = vals.get(k)
+            if v is None:
+                continue
+            sp.setEnabled(True)
+            sp.setValue(float(v))
+        self._cam_filling = False
+        ign = [k for k, want in (d.get("requested") or {}).items()
+               if k in vals and vals[k] is not None and isinstance(want, float) and abs(vals[k] - want) > 1e-3]
+        if ign:
+            self.lbl_camprops.setText("The camera did not take: %s (it reports %s). Try another driver, or the "
+                                      "driver settings / software adjustment." % (
+                                          ", ".join(ign), ", ".join("%g" % vals[k] for k in ign)))
+        elif d.get("requested"):
+            self.lbl_camprops.setText("Applied: " + ", ".join(
+                "%s %s" % (k, v if isinstance(v, str) else "%g" % v) for k, v in d["requested"].items()))
 
     # ================================================================== settings
     def _restore(self):
@@ -769,6 +990,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_ch.setValue(int(c.get("height", 480)))
         self.sp_cfps.setValue(int(c.get("fps", 60)))
         self.c_back.setCurrentText(c.get("backend", "auto"))
+        self.cam_overrides = dict(c.get("props") or {})
+        for cb, key, opts in ((self.c_autoexp, "auto_exposure", [None, "on", "off"]),
+                              (self.c_autofocus, "autofocus", [None, 1.0, 0.0])):
+            cb.blockSignals(True)
+            v = self.cam_overrides.get(key)
+            cb.setCurrentIndex(opts.index(v) if v in opts else 0)
+            cb.blockSignals(False)
+        sw = c.get("soft") or {}
+        for w_, k, dv in ((self.sp_sbright, "brightness", 0), (self.sp_scontr, "contrast", 1.0),
+                          (self.sp_sgamma, "gamma", 1.0)):
+            w_.blockSignals(True)
+            w_.setValue(sw.get(k, dv))
+            w_.blockSignals(False)
         from ..pupil.detector import DEFAULTS
         dt = dict(DEFAULTS)
         dt.update(s.get("detector") or {})
@@ -822,7 +1056,8 @@ class MainWindow(QtWidgets.QMainWindow):
         s["geometry"] = self._geom_from_ui().to_dict()
         s["serial"] = {"port": self.c_port.currentText().split(" - ")[0].strip()}
         s["camera"] = {"index": self.sp_cam.value(), "width": self.sp_cw.value(), "height": self.sp_ch.value(),
-                       "fps": self.sp_cfps.value(), "backend": self.c_back.currentText()}
+                       "fps": self.sp_cfps.value(), "backend": self.c_back.currentText(),
+                       "props": dict(self.cam_overrides), "soft": self._soft_params()}
         s["detector"] = self._det_params()
         s["kin"] = {"move_thresh": self.sp_move.value(), "size_thresh": self.sp_size.value()}
         s["px_per_mm"] = self.sp_pxmm.value()
@@ -1172,6 +1407,10 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.procs.cam_send("open", self.sp_cam.value(), self.sp_cw.value(), self.sp_ch.value(),
                                 self.sp_cfps.value(), self.c_back.currentText())
+            self.cam_defaults = {}
+            if self.cam_overrides:                       # your settings, every time the camera opens
+                self.procs.cam_send("camera_props", dict(self.cam_overrides))
+            self.procs.cam_send("set", {"soft": self._soft_params()})
             self.view.clear("opening camera…")
 
     def _open_video(self):
@@ -1403,6 +1642,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 set_chip(self.chip_cam, "Camera", "off")
                 self.view.clear()
                 self.lbl_camfps.setText("")
+        elif kind == "camera_props":
+            self._cam_props_msg(d)
         elif kind == "recording":
             self.recording = bool(d["on"])
             self.b_rec.setChecked(self.recording)
