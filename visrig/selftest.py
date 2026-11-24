@@ -191,10 +191,34 @@ def _render(log):
         except Exception as e:
             log.note("no OpenGL 3.3 here (%s) - shader check skipped" % str(e).splitlines()[0][:120])
             return
-        worst = max(float((np.abs(o.astype(int) - reference_image(f, g, (400, 225)).astype(int)).max(axis=2) > 2)
-                          .mean()) for o, f in zip(out, frames))
-        log.check(worst < 1e-3, "shader = numpy reference, %s degrees (%s, mismatch %.5f)" % (mode, name, worst))
+        refs = [reference_image(f, g, (400, 225)) for f in frames]
+        bad = [float((np.abs(o.astype(int) - r.astype(int)).max(axis=2) > 2).mean()) for o, r in zip(out, refs)]
+        worst = max(bad)
+        msg = "shader = numpy reference, %s degrees (%s, mismatch %.5f)" % (mode, name, worst)
+        if worst >= 1e-3:
+            _save_compare(log, "shader_%s" % mode, out, refs, bad)
+        if worst >= 1e-3 and "software renderer" in name.lower() and "apple" in name.lower():
+            # Apple's legacy software OpenGL (macOS build machines without a GPU) - never used on a real Mac
+            log.note(msg + " - Apple's software OpenGL on a machine without a GPU; checked on real GPUs only")
+        else:
+            log.check(worst < 1e-3, msg)
     _rfm_upload_ahead(log)
+
+
+def _save_compare(log, tag, out, refs, bad):
+    """Write rendered | reference | difference for every frame next to the self-test report."""
+    try:
+        import cv2
+        rows = []
+        for o, r, b in zip(out, refs, bad):
+            d = np.clip(np.abs(o.astype(int) - r.astype(int)) * 4, 0, 255).astype(np.uint8)
+            rows.append(np.hstack([o, r, d]))
+        path = "%s.%s.png" % (log.path, tag)
+        cv2.imwrite(path, cv2.cvtColor(np.vstack(rows), cv2.COLOR_RGB2BGR))
+        log.w("        rendered | reference | difference per frame (mismatch %s) -> %s" % (
+            ", ".join("%.3f" % b for b in bad), os.path.basename(path)))
+    except Exception as e:
+        log.w("        (could not save the comparison: %s)" % e)
 
 
 def _rfm_upload_ahead(log):
