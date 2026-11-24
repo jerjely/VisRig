@@ -1281,6 +1281,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._cam_msg(m)
         if last_frame is not None:
             self._show_frame(last_frame)
+        if self.running and not self.pending_run and not getattr(self, "_noprog_warned", True) and \
+                time.time() - getattr(self, "_last_progress", time.time()) > 3.0:
+            self._noprog_warned = True
+            self._log("⚠ No frames from the stimulus screen for 3 s - is the stimulus window minimised, covered, or on "
+                      "the wrong monitor? (Rig setup → Monitor, Mode: fullscreen)")
         if not self.procs.stim.is_alive() and not getattr(self, "_stim_dead", False):
             self._stim_dead = True
             self._log("⚠ The stimulus process stopped (exit code %s). Restart VisRig." % self.procs.stim.exitcode)
@@ -1307,6 +1312,10 @@ class MainWindow(QtWidgets.QMainWindow):
                     d["geometry"]))
                 self.lbl_win.setText(txt)
                 bad = "vsync" in d["fps_source"] or "llvmpipe" in d["renderer"].lower()
+                if d.get("primary") and d.get("mode") != "window":
+                    bad = True
+                    self._log("⚠ The stimulus window opened on your MAIN screen (the one with VisRig). Choose the rig "
+                              "monitor in Rig setup → Monitor, or it will stall whenever VisRig covers it.")
                 set_chip(self.chip_disp, "Display %.1f Hz" % d["fps"], "warn" if bad else "ok")
                 if bad:
                     self._log("⚠ Display: %s, renderer %s" % (d["fps_source"], d["renderer"]))
@@ -1338,10 +1347,26 @@ class MainWindow(QtWidgets.QMainWindow):
             if not d["ok"]:
                 self._log("IR LED: Arduino not connected")
         elif kind == "run_started":
+            self._last_progress = time.time()
+            self._stall_warned = False
+            self._noprog_warned = False
             self.prog.setValue(0)
             self._run_total = d["frames"]
             self._run_fps = d["fps"]
+        elif kind == "stall":
+            if not getattr(self, "_stall_warned", False):
+                self._stall_warned = True
+                why = ("it was minimised - VisRig restored it" if d.get("iconified") else
+                       "it is probably covered by another window")
+                where = (" It is on your MAIN screen: choose the rig monitor in Rig setup → Monitor."
+                         if d.get("primary") else "")
+                self._log("⚠ The stimulus screen stopped refreshing for %.1f s (%s).%s Frames and TTLs pause while "
+                          "this happens." % (d["seconds"], why, where))
+                QtWidgets.QMessageBox.warning(self, "VisRig", "The stimulus screen stopped refreshing (%s).%s\n\n"
+                                              "Keep the stimulus window on the rig monitor, in fullscreen, and "
+                                              "uncovered." % (why, where))
         elif kind == "progress":
+            self._last_progress = time.time()
             tot = max(1, d["total"])
             self.prog.setValue(int(1000 * d["frame"] / tot))
             left = (tot - d["frame"]) / getattr(self, "_run_fps", 60.0)

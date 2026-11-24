@@ -465,7 +465,8 @@ class SyncTesterDialog(QtWidgets.QDialog):
             return
         a = np.array(self.analog)
         r = st.suggest_thresholds(a[a[:, 0] > a[-1, 0] - 15, 1])
-        if r is None or r[1] - r[0] < 3:
+        v15 = a[a[:, 0] > a[-1, 0] - 15, 1]
+        if r is None or np.percentile(v15, 98) - np.percentile(v15, 2) < 40:     # flicker / noise, no flashes yet
             return
         lo, hi = self.sp_lo.value(), self.sp_hi.value()
         v = a[a[:, 0] > a[-1, 0] - 15, 1]
@@ -516,8 +517,9 @@ class SyncTesterDialog(QtWidgets.QDialog):
             last = a[a[:, 0] > t_end - 10.0, 1]
             vref = 1.1 if self.c_range.currentIndex() == 1 else 5.0
             sw = float(last.max() - last.min())
-            if sw < 4:
-                hint = "flat - the photodiode signal is not reaching A0, or the patch is not flashing under the sensor"
+            if sw < 40:
+                hint = ("no flashes - is the patch flashing under the sensor? (stimulus window on the rig monitor, "
+                        "Sync test running or Place photodiode patch with Flash on)")
             elif sw < 40 and self.c_range.currentIndex() == 0:
                 hint = "small swing - try the 1.1 V input range"
             else:

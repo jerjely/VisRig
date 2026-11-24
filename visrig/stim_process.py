@@ -251,6 +251,13 @@ class Engine:
         self.ctx.viewport = (0, 0, fw, fh)
         from .render import Renderer
         self.renderer = Renderer(self.ctx, (fw, fh), self.geom)
+        try:
+            prim = glfw.get_primary_monitor()
+            self.win_info = {"primary": bool(prim) and glfw.get_monitor_name(prim) == glfw.get_monitor_name(mon)
+                             and glfw.get_monitor_pos(prim) == glfw.get_monitor_pos(mon),
+                             "monitor": str(glfw.get_monitor_name(mon)), "mode": mode}
+        except Exception:
+            self.win_info = {"primary": False, "mode": mode}
         self.fps_reported = float(vm.refresh_rate or 60)
         meas = self._measure_refresh()
         self.fps_measured = meas
@@ -271,6 +278,7 @@ class Engine:
         return {"open": True, "size": [fw, fh], "fps": self.fps, "fps_reported": self.fps_reported,
                 "fps_measured": self.fps_measured, "fps_source": self.fps_source,
                 "renderer": self.ctx.info.get("GL_RENDERER", "?"), "ppd": self.renderer.g.ppd,
+                "primary": self.win_info.get("primary", False), "mode": self.win_info.get("mode", ""),
                 "geometry": self.renderer.g.describe()}
 
     def cmd_close_window(self):
@@ -318,11 +326,30 @@ class Engine:
 
     # ------------------------------------------------------------------ drawing
     def _flip(self):
+        t0 = time.perf_counter()
         self.glfw.swap_buffers(self.win)
         self.ctx.finish()
         t = time.perf_counter()
         self.glfw.poll_events()
+        if t - t0 > 0.25:
+            self._stalled(t - t0)
         return t
+
+    def _stalled(self, seconds):
+        """A flip took far longer than a frame: the window is probably minimised or covered (Windows stops
+        refreshing it). Bring it back and tell the GUI."""
+        glfw = self.glfw
+        try:
+            iconified = bool(glfw.get_window_attrib(self.win, glfw.ICONIFIED))
+            if iconified:
+                glfw.restore_window(self.win)
+        except Exception:
+            iconified = False
+        now = time.perf_counter()
+        if now - getattr(self, "_last_stall_msg", 0.0) > 2.0:
+            self._last_stall_msg = now
+            self.send("stall", {"seconds": seconds, "iconified": iconified,
+                                "primary": self.win_info.get("primary", False)})
 
     def _idle_frame(self):
         from .stimuli.base import Frame, Prim
