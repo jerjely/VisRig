@@ -1,7 +1,6 @@
 """Tools: Arduino firmware upload and the sync tester (second Arduino as a stand-in OneBox)."""
 from __future__ import annotations
 
-import collections
 import glob
 import json
 import os
@@ -303,6 +302,56 @@ class _Reader(QtCore.QObject):
             pass
 
 
+class _Ring:
+    """Fixed-size numpy ring buffer of (t, value) - cheap to append and to read the last N seconds."""
+
+    def __init__(self, n):
+        self.t = np.zeros(n)
+        self.v = np.zeros(n)
+        self.n, self.i, self.full = n, 0, False
+
+    def append(self, item):
+        self.t[self.i], self.v[self.i] = item
+        self.i += 1
+        if self.i == self.n:
+            self.i, self.full = 0, True
+
+    def clear(self):
+        self.i, self.full = 0, False
+
+    def __len__(self):
+        return self.n if self.full else self.i
+
+    def __bool__(self):
+        return len(self) > 0
+
+    def __iter__(self):
+        t, v = self.arrays()
+        return iter(zip(t, v))
+
+    def arrays(self, seconds=None):
+        if self.full:
+            t = np.concatenate([self.t[self.i:], self.t[:self.i]])
+            v = np.concatenate([self.v[self.i:], self.v[:self.i]])
+        else:
+            t, v = self.t[:self.i], self.v[:self.i]
+        if seconds is not None and t.size:
+            k = np.searchsorted(t, t[-1] - seconds)
+            t, v = t[k:], v[k:]
+        return t, v
+
+
+def _envelope(t, v, bins=1200):
+    """Min/max per time bin: what a plot of thousands of points looks like, in at most 2 x bins points."""
+    if t.size <= 2 * bins:
+        return t, v
+    edges = np.linspace(0, t.size, bins + 1).astype(int)
+    lo = np.minimum.reduceat(v, edges[:-1])
+    hi = np.maximum.reduceat(v, edges[:-1])
+    tc = t[edges[:-1]]
+    return np.repeat(tc, 2), np.column_stack([lo, hi]).ravel()
+
+
 class SyncTesterDialog(QtWidgets.QDialog):
     """Second Arduino as a stand-in OneBox: TTL edges and photodiode changes with µs time stamps,
     TTL → light delay, and a comparison with a VisRig run's TTL log."""
@@ -379,8 +428,8 @@ class SyncTesterDialog(QtWidgets.QDialog):
         self.pw.setLabel("left", "photodiode (ADC)")
         self.pw.setLabel("bottom", "seconds")
         self.pw.showGrid(x=True, y=True, alpha=0.15)
-        self.c_a = self.pw.plot(pen=pg.mkPen(theme.ACCENT, width=1.3))
-        self.c_t = self.pw.plot(pen=pg.mkPen(theme.NAVY_3, width=1.3), stepMode=None)
+        self.c_a = self.pw.plot(pen=pg.mkPen(theme.ACCENT, width=1), antialias=False)
+        self.c_t = self.pw.plot(pen=pg.mkPen(theme.NAVY_3, width=1.3), stepMode=None, antialias=False)
         self.l_lo = pg.InfiniteLine(angle=0, pen=pg.mkPen("#c8463f", style=QtCore.Qt.DashLine))
         self.l_hi = pg.InfiniteLine(angle=0, pen=pg.mkPen("#2e9e6a", style=QtCore.Qt.DashLine))
         self.pw.addItem(self.l_lo)
@@ -401,14 +450,15 @@ class SyncTesterDialog(QtWidgets.QDialog):
         lay.addLayout(bb)
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._refresh)
-        self.timer.start(200)
+        self.timer.start(250)
         self.cmp = None
 
     def clear(self):
         self.unwrap = st.Unwrapper()
         self.ttl, self.pd = [], []
-        self.analog = collections.deque(maxlen=20000)
+        self.analog = _Ring(30000)            # 30 s of analog peaks at 1 kHz, numpy ring buffer
         self.t_ref = None
+        self._last_auto = 0.0
 
     def _clear(self):
         self.clear()
@@ -461,16 +511,17 @@ class SyncTesterDialog(QtWidgets.QDialog):
     def _auto_quiet(self):
         """Automatic thresholds: update when the trace shows clear dark and bright levels and the current
         thresholds don't sit between them."""
-        if not self.cb_auto.isChecked() or len(self.analog) < 500:
+        if not self.cb_auto.isChecked() or len(self.analog) < 500 or time.time() - self._last_auto < 1.0:
             return
-        a = np.array(self.analog)
-        r = st.suggest_thresholds(a[a[:, 0] > a[-1, 0] - 15, 1])
-        v15 = a[a[:, 0] > a[-1, 0] - 15, 1]
-        if r is None or np.percentile(v15, 98) - np.percentile(v15, 2) < 40:     # flicker / noise, no flashes yet
+        self._last_auto = time.time()
+        _, v = self.analog.arrays(15)
+        dark, bright = np.percentile(v, [2, 98])
+        if bright - dark < 40:                     # flicker / noise only, no flashes yet
+            return
+        r = st.suggest_thresholds(v)
+        if r is None:
             return
         lo, hi = self.sp_lo.value(), self.sp_hi.value()
-        v = a[a[:, 0] > a[-1, 0] - 15, 1]
-        dark, bright = np.percentile(v, 2), np.percentile(v, 98)
         if not (dark < lo < hi < bright):
             self.sp_lo.setValue(r[0])
             self.sp_hi.setValue(r[1])
@@ -478,7 +529,7 @@ class SyncTesterDialog(QtWidgets.QDialog):
             self.lbl_st.setText(self.lbl_st.text().split("  ·")[0] + "  ·  thresholds set automatically: %d / %d" % r)
 
     def _auto_thr(self):
-        r = st.suggest_thresholds([v for _, v in self.analog])
+        r = st.suggest_thresholds(self.analog.arrays(15)[1])
         if r is None:
             QtWidgets.QMessageBox.information(self, "Sync tester", "The trace has no clear dark / bright levels yet - "
                                               "flash the photodiode patch a few times first.")
@@ -512,9 +563,9 @@ class SyncTesterDialog(QtWidgets.QDialog):
                                   "firmware → Sync tester)?")
         if self.analog:
             self._auto_quiet()
-            a = np.array(self.analog)
-            t_end = a[-1, 0]
-            last = a[a[:, 0] > t_end - 10.0, 1]
+            ta, va = self.analog.arrays(10.0)
+            t_end = ta[-1]
+            last = va
             vref = 1.1 if self.c_range.currentIndex() == 1 else 5.0
             sw = float(last.max() - last.min())
             if sw < 40:
@@ -525,9 +576,9 @@ class SyncTesterDialog(QtWidgets.QDialog):
             else:
                 hint = "OK - press Auto from the trace"
             self.lbl_live.setText("signal now %d (%.0f mV) · last 10 s: min %d, max %d, swing %d steps (%.0f mV)  →  %s" % (
-                a[-1, 1], a[-1, 1] * vref / 1023 * 1000, last.min(), last.max(), sw, sw * vref / 1023 * 1000, hint))
-            m = a[:, 0] > t_end - 10
-            self.c_a.setData(a[m, 0] - t_end, a[m, 1])
+                va[-1], va[-1] * vref / 1023 * 1000, last.min(), last.max(), sw, sw * vref / 1023 * 1000, hint))
+            et, ev = _envelope(ta - t_end, va)
+            self.c_a.setData(et, ev)
             tt = [(t, v) for t, v in self.ttl if t > t_end - 10]
             if tt:
                 xs, ys = [], []
@@ -538,7 +589,7 @@ class SyncTesterDialog(QtWidgets.QDialog):
                     prev = v
                 xs.append(0)
                 ys.append(prev)
-                self.c_t.setData(np.array(xs), np.array(ys) * 1023)
+                self.c_t.setData(np.array(xs), np.array(ys) * max(60.0, float(last.max()) * 1.15))
         pairs = st.pair_edges(self.ttl, self.pd)
         s = st.delay_stats(pairs)
         html = ("<b>Tester:</b> %d TTL edges, %d photodiode changes<br>"
