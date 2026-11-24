@@ -1,0 +1,7 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+# Mac / Linux scripts must keep LF line endings, or they will not run
+*.command text eol=lf
+*.sh text eol=lf
+# Windows scripts
+*.bat text eol=crlf
