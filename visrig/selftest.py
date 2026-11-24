@@ -401,7 +401,32 @@ def _processes(log, frames_path):
         sp.terminate()
 
 
+def _naming(log):
+    import datetime
+    from . import naming
+    d = tempfile.mkdtemp(prefix="visrig_nm_")
+    day = datetime.date(2026, 7, 30)
+    b1 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "", "rfm", day)
+    ok = os.path.basename(b1) == "2026_07_30_Thy1GCaMP3_WT_SC_RFM1"
+    folder = os.path.dirname(b1)
+    os.makedirs(folder)
+    for suf in ("_events.csv", ".avi"):
+        open(b1 + suf, "w").close()
+    open(os.path.join(folder, "2026_07_30_Thy1GCaMP3_WT_SC_BW_B1_events.csv"), "w").close()
+    b2 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "C", "rfm", day)
+    b3 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "BW", "baden", day)
+    g1 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "BW", "grating", day)
+    p1 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "C", "sc_battery", day)
+    s1 = naming.run_base(d, "", "Thy1GCaMP3_WT", "SC", "C", "spontaneous", day)
+    ok = ok and [os.path.basename(x) for x in (b2, b3, g1, p1, s1)] == [
+        "2026_07_30_Thy1GCaMP3_WT_SC_C_RFM2", "2026_07_30_Thy1GCaMP3_WT_SC_BW_B2",
+        "2026_07_30_Thy1GCaMP3_WT_SC_BW_G1", "2026_07_30_Thy1GCaMP3_WT_SC_C_P1", "2026_07_30_Thy1GCaMP3_WT_SC_C_S1"]
+    log.check(ok, "file names: 2026_07_30_Thy1GCaMP3_WT_SC_RFM1, then C_RFM2, BW_B2, BW_G1, C_P1, C_S1 "
+                  "(numbered per animal and stimulus; 'BW' is not read as Baden)")
+
+
 def _spot_and_camera(log):
+    _naming(log)
     from .stim_process import spot_diameter
     sp = {"mode": "loom black", "diam": 40.0, "start": 2.0, "grow": 1.0, "every": 3.0}
     ds = [spot_diameter(sp, t) for t in (0.2, 1.0, 1.75, 2.2, 3.2)]

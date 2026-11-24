@@ -172,8 +172,18 @@ class MainWindow(QtWidgets.QMainWindow):
         g = QtWidgets.QGroupBox("Session")
         f = QtWidgets.QFormLayout(g)
         self.e_mouse = QtWidgets.QLineEdit()
-        self.e_mouse.setPlaceholderText("mouse ID")
-        self.e_session = QtWidgets.QLineEdit()
+        self.e_mouse.setPlaceholderText("optional - only to tell two animals of one day apart")
+        self.e_geno = QtWidgets.QLineEdit()
+        self.e_geno.setPlaceholderText("e.g. Thy1GCaMP3_WT")
+        self.e_area = QtWidgets.QLineEdit()
+        self.e_area.setPlaceholderText("e.g. SC")
+        self.c_treat = QtWidgets.QComboBox()
+        self.c_treat.setEditable(True)
+        self.c_treat.addItems(["C", "BW", ""])
+        self.c_treat.setToolTip("C = control, BW = backwash, or type the name of the drug; empty = left out")
+        self.lbl_name = QtWidgets.QLabel()
+        self.lbl_name.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.lbl_name.setToolTip("date_genotype_area_treatment_<B|G|RFM|S|P><n>, n counted per animal and stimulus")
         self.e_dir = QtWidgets.QLineEdit()
         bdir = button("…", slot=self._browse_dir)
         bdir.setFixedWidth(32)
@@ -182,9 +192,15 @@ class MainWindow(QtWidgets.QMainWindow):
         hd.addWidget(bdir)
         self.e_notes = QtWidgets.QLineEdit()
         self.e_notes.setPlaceholderText("probe depth, treatment, …")
-        f.addRow("Mouse", self.e_mouse)
-        f.addRow("Session", self.e_session)
+        f.addRow("Genotype", self.e_geno)
+        f.addRow("Brain area", self.e_area)
+        f.addRow("Treatment", self.c_treat)
+        f.addRow("Mouse ID", self.e_mouse)
         f.addRow("Data folder", hd)
+        f.addRow("Next run", self.lbl_name)
+        for w_ in (self.e_geno, self.e_area, self.e_mouse, self.e_dir):
+            w_.textChanged.connect(lambda *_: self._update_name())
+        self.c_treat.currentTextChanged.connect(lambda *_: self._update_name())
         f.addRow("Notes", self.e_notes)
         hp = QtWidgets.QHBoxLayout()
         self.lbl_probe = QtWidgets.QLabel("–")
@@ -204,6 +220,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.stim_list.addItem(it)
         self.stim_list.setMaximumHeight(116)
         self.stim_list.currentItemChanged.connect(self._stim_changed)
+        self.stim_list.currentItemChanged.connect(lambda *_: self._update_name())
         sl.addWidget(self.stim_list)
         self.stim_desc = QtWidgets.QLabel()
         self.stim_desc.setWordWrap(True)
@@ -752,9 +769,9 @@ class MainWindow(QtWidgets.QMainWindow):
             "<b>Timing:</b> every frame is drawn, flipped on the vertical refresh and time-stamped; the TTL edge is "
             "sent right after the flip that shows the change. The photodiode in the OneBox gives the true screen "
             "time. Run <i>Sync test</i> once to measure the TTL → light delay of the rig.<br><br>"
-            "<b>Files per run</b> (data folder / mouse / date_session): <tt>_events.csv</tt> one row per stimulus "
+            "<b>Files per run</b> (data folder / date_genotype / date_genotype_area_treatment_RFM1 …): <tt>_events.csv</tt> one row per stimulus "
             "presentation with flip times; <tt>_ttl.csv</tt> every TTL edge (PC time) to match the OneBox edges; "
-            "<tt>_frames.csv</tt> every frame; <tt>_run.json</tt> settings; <tt>_pupil.avi/.csv</tt> eye video "
+            "<tt>_frames.csv</tt> every frame; <tt>_run.json</tt> settings; <tt>.avi</tt> eye video, <tt>_pupil.csv</tt> "
             "and pupil per frame, on the same PC clock.")
         t.setWordWrap(True)
         t.setTextFormat(QtCore.Qt.RichText)
@@ -970,7 +987,9 @@ class MainWindow(QtWidgets.QMainWindow):
         s = self.s
         se = s["session"]
         self.e_mouse.setText(se.get("mouse", ""))
-        self.e_session.setText(str(se.get("session", "1")))
+        self.e_geno.setText(se.get("genotype", ""))
+        self.e_area.setText(se.get("area", "SC"))
+        self.c_treat.setCurrentText(se.get("treatment", "C"))
         self.e_dir.setText(se.get("data_dir", ""))
         self.e_notes.setText(se.get("notes", ""))
         self.cb_rec.setChecked(bool(s.get("record_pupil", True)))
@@ -1055,7 +1074,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _collect(self):
         s = self.s
-        s["session"] = {"mouse": self.e_mouse.text().strip(), "session": self.e_session.text().strip(),
+        s["session"] = {"mouse": self.e_mouse.text().strip(), "genotype": self.e_geno.text().strip(),
+                        "area": self.e_area.text().strip(), "treatment": self.c_treat.currentText().strip(),
                         "data_dir": self.e_dir.text().strip(), "notes": self.e_notes.text()}
         s["record_pupil"] = self.cb_rec.isChecked()
         s["ir_sync"] = self.cb_irsync.isChecked()
@@ -1185,13 +1205,21 @@ class MainWindow(QtWidgets.QMainWindow):
                                   "<span style='color:%s'>All parameters at the PsychoPy defaults.</span>" % theme.MUTED)
 
     # ================================================================== run
-    def _out_base(self, st):
-        mouse = _safe(self.e_mouse.text() or "noID")
-        sess = _safe(self.e_session.text() or "1")
-        day = datetime.date.today().isoformat()
-        d = os.path.join(self.e_dir.text().strip() or os.path.expanduser("~"), mouse, "%s_s%s" % (day, sess))
-        stamp = datetime.datetime.now().strftime("%H%M%S")
-        return os.path.join(d, "%s_%s_s%s_%s" % (stamp, mouse, sess, st.name))
+    def _out_base(self, st_name):
+        from .. import naming
+        return naming.run_base(self.e_dir.text().strip() or os.path.expanduser("~"), self.e_mouse.text(),
+                               self.e_geno.text(), self.e_area.text(), self.c_treat.currentText(), st_name)
+
+    def _update_name(self):
+        if not hasattr(self, "lbl_name"):
+            return
+        st = self._cur_stim() if hasattr(self, "stim_list") else None
+        if st is None:
+            self.lbl_name.setText("–")
+            return
+        base = self._out_base(st.name)
+        self.lbl_name.setText("<b>%s</b> <span style='color:%s'>in %s</span>" % (
+            os.path.basename(base), theme.MUTED, os.path.basename(os.path.dirname(base))))
 
     def _run(self):
         if self.running:
@@ -1204,8 +1232,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if probs:
             QtWidgets.QMessageBox.warning(self, "VisRig", "\n".join(probs))
             return
-        if not self.e_mouse.text().strip():
-            r = QtWidgets.QMessageBox.question(self, "VisRig", "No mouse ID entered. Run anyway?")
+        if not self.e_geno.text().strip() or not self.e_area.text().strip():
+            r = QtWidgets.QMessageBox.question(self, "VisRig", "Genotype or brain area is empty - the file name "
+                                               "will say 'genotype' / 'area'. Run anyway?")
             if r != QtWidgets.QMessageBox.Yes:
                 return
         if not self.serial_ok:
@@ -1213,8 +1242,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 self, "VisRig", "The Arduino is not connected, so NO TTLs will reach the OneBox.\nRun anyway?")
             if r != QtWidgets.QMessageBox.Yes:
                 return
-        base = self._out_base(st)
-        meta = {"mouse": self.e_mouse.text().strip(), "session": self.e_session.text().strip(),
+        base = self._out_base(st.name)
+        meta = {"mouse": self.e_mouse.text().strip(), "genotype": self.e_geno.text().strip(),
+                "area": self.e_area.text().strip(), "treatment": self.c_treat.currentText().strip(),
+                "run_name": os.path.basename(base),
                 "notes": self.e_notes.text(), "ir_led": self.ir_on, "camera_recording": False,
                 "pupil_px_per_mm": self.sp_pxmm.value(), "probe": self.probe_tab.meta(),
                 "ir_sync": self.cb_irsync.isChecked() and self.ir_on and self.cb_rec.isChecked() and self.cam_open,
@@ -1281,6 +1312,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.subtitle.setText(LONG_NAME)
 
     def _run_done(self, d):
+        QtCore.QTimer.singleShot(300, self._update_name)        # the next number
         self._set_running(False)
         if getattr(self, "_rec_by_run", False):
             self.procs.cam_send("rec_stop")
@@ -1500,8 +1532,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self.cam_open:
                 self.b_rec.setChecked(False)
                 return
-            st = self._cur_stim()
-            base = self._out_base(st).replace("_" + st.name, "_pupil-only")
+            base = self._out_base("pupil_only")
             os.makedirs(os.path.dirname(base), exist_ok=True)
             self.procs.cam_send("rec_start", base)
 
@@ -1682,7 +1713,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.recording = bool(d["on"])
             self.b_rec.setChecked(self.recording)
             set_chip(self.chip_rec, "● Rec" if self.recording else "Rec", "rec" if self.recording else "off")
-            self._log(("Pupil recording → %s_pupil.avi" % os.path.basename(d["base"])) if self.recording else
+            self._log(("Pupil recording → %s.avi" % os.path.basename(d["base"])) if self.recording else
                       "Pupil recording stopped (%d frames)" % d.get("frames", 0))
             if not self.recording and getattr(self, "calib", None) is not None:
                 self.calib.recording_done(d["base"])

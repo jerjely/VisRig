@@ -17,7 +17,7 @@ def settings_path():
 
 
 DEFAULTS = {
-    "session": {"mouse": "", "session": "1", "data_dir": os.path.join(os.path.expanduser("~"), "VisRig data"),
+    "session": {"mouse": "", "genotype": "", "area": "SC", "treatment": "C", "data_dir": os.path.join(os.path.expanduser("~"), "VisRig data"),
                 "notes": ""},
     "stimulus": "baden",
     "stim_params": {},

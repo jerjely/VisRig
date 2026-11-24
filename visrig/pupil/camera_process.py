@@ -8,7 +8,7 @@ tracks the pupil, writes the recording and sends a preview + the latest samples 
 Camera index -1 is a simulated eye (for trying the app and the self-test).
 
 Recording files (base path given by the GUI):
-    <base>_pupil.avi   MJPG video (grey)
+    <base>.avi         MJPG video (grey)
     <base>_pupil.csv   frame, t (perf_counter s), cam_ms (driver time stamp if any), cx, cy,
                        diameter, major, minor, angle, area, confidence, valid, ttl, event, ir,
                        lum (mean image brightness - shows the IR sync blinks)
@@ -350,7 +350,7 @@ class CameraWorker:
             if self.writer is None:
                 h, w = gray.shape
                 fps = max(5.0, min(500.0, self._fps() or self.info.get("fps_set") or 30.0))
-                self.writer = cv2.VideoWriter(self.rec_base + "_pupil.avi", cv2.VideoWriter_fourcc(*"MJPG"),
+                self.writer = cv2.VideoWriter(self.rec_base + ".avi", cv2.VideoWriter_fourcc(*"MJPG"),
                                               fps, (w, h), True)
             self.writer.write(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR))
             lum = float(cv2.mean(gray)[0])

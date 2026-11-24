@@ -225,7 +225,7 @@ class CalibrationDialog(QtWidgets.QDialog):
             return
         self.waiting_rec = False
         self.b_rec.setEnabled(True)
-        QtCore.QTimer.singleShot(200, lambda: self.load(base + "_pupil.avi"))
+        QtCore.QTimer.singleShot(200, lambda: self.load(base + ".avi"))
 
     def _open(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Video with the ruler", self.main.e_dir.text(),
