@@ -362,7 +362,7 @@ def _processes(log, frames_path):
     # wait until the camera is open: starting a process can take many seconds on a slow build machine,
     # and that time must not count against the recording
     t0, opened = time.time(), False
-    while not opened and time.time() - t0 < 30:
+    while not opened and time.time() - t0 < 60:     # first start of an installed Mac app is slow (security scan)
         try:
             m = oq.get(timeout=0.5)
         except Exception:
