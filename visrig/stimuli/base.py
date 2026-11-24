@@ -37,7 +37,9 @@ class Prim:
     contrast: float = 1.0
     tex: str = ""            # image: texture name
     tex_index: int = 0       # image: which frame of the texture stack
-    image: object = None     # image: 2-D float array (-1..1), uploaded when tex_index changes
+    image: object = None     # image: 2-D float array (-1..1) or uint8 ((v + 1) * 127.5), uploaded when tex_index changes
+    next_image: object = None   # image coming next: uploaded in advance, while this frame is on screen
+    next_index: int = -1
     smooth: bool = True      # image: linear (True, PsychoPy default) or nearest-pixel sampling
 
 

@@ -997,6 +997,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.procs.cam_send("rec_start", base)
             meta["camera_recording"] = True
             self._rec_by_run = True
+        self._last_progress = time.time()       # the 'no frames' watchdog starts from this run
+        self._noprog_warned = True               # armed when the run has really started
         self.procs.stim_send("run", st.name, p, base, meta)
         self._log("Run %s → %s" % (st.label, os.path.basename(base)))
         self.subtitle.setText("Running: %s" % st.label)

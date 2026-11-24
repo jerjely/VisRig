@@ -67,16 +67,32 @@ class RFM(Stimulus):
         h = p["size_h"] or ctx.height_px
         smooth = not str(p["interp"]).startswith("nearest")
         use_pd = str(p["pd_mode"]).startswith("follows")
-        for rep in range(p["n_repeats"]):
-            for i in range(n_fr):
-                img = np.asarray(stack[i], dtype=np.float32)
-                ttl = (i % 2) == 0
-                prim = Prim("image", 0, 0, w, h, 0, (1.0, 1.0, 1.0), space="pix", tex="rfm",
-                            tex_index=rep * n_fr + i, image=img, smooth=smooth)
-                ev = {"stimType": "RFM_FRAME", "frame_index": i, "repeat": rep}
-                for k in range(p["hold_frames"]):
-                    yield Frame((prim,), ttl, (ttl if use_pd else None), ev if k == 0 else None, "RFM frame %d/%d" % (
-                        i + 1, n_fr))
+        hold = p["hold_frames"]
+        n_total = p["n_repeats"] * n_fr
+
+        def u8(j):
+            """frame j of the whole sequence as uint8 (8-bit is what reaches the screen anyway): 4x less data
+            to read and upload than float32"""
+            a = np.asarray(stack[j % n_fr], dtype=np.float32)
+            return np.round((np.clip(a, -1.0, 1.0) + 1.0) * 127.5).astype(np.uint8)
+        cur = u8(0)
+        for k_all in range(n_total):
+            rep, i = divmod(k_all, n_fr)
+            ttl = (i % 2) == 0
+            ev = {"stimType": "RFM_FRAME", "frame_index": i, "repeat": rep}
+            lab = "RFM frame %d/%d" % (i + 1, n_fr)
+            base = Prim("image", 0, 0, w, h, 0, (1.0, 1.0, 1.0), space="pix", tex="rfm", tex_index=k_all,
+                        image=cur, smooth=smooth)
+            nxt = None
+            for k in range(hold):
+                prim = base
+                # second refresh of the hold: read and upload the next image while this one is on screen
+                if k == min(1, hold - 1) and k_all + 1 < n_total and hold > 1:
+                    nxt = u8(k_all + 1)
+                    prim = Prim("image", 0, 0, w, h, 0, (1.0, 1.0, 1.0), space="pix", tex="rfm", tex_index=k_all,
+                                image=cur, smooth=smooth, next_image=nxt, next_index=k_all + 1)
+                yield Frame((prim,), ttl, (ttl if use_pd else None), ev if k == 0 else None, lab)
+            cur = nxt if nxt is not None else (u8(k_all + 1) if k_all + 1 < n_total else cur)
         yield Frame((), False, False if use_pd else None, END, "end")
 
 

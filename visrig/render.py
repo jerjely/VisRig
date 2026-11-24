@@ -37,6 +37,7 @@ uniform float u_sf;
 uniform float u_phase;
 uniform float u_contrast;
 uniform sampler2D u_tex;
+uniform vec2 u_texmap;     // texture value -> -1..1: (scale, offset); uint8 textures use (2, -1)
 out vec4 frag;
 const float TWO_PI = 6.283185307179586;
 
@@ -82,7 +83,7 @@ void main() {
         } else if (u_kind == 4) {
             vec2 uv = l / u_size + 0.5;
             uv.y = 1.0 - uv.y;
-            rgb = u_color * texture(u_tex, uv).r;
+            rgb = u_color * (texture(u_tex, uv).r * u_texmap.x + u_texmap.y);
         }
     }
     frag = vec4(clamp((rgb + 1.0) * 0.5, 0.0, 1.0), 1.0);
@@ -104,8 +105,8 @@ class Renderer:
         self.vao = ctx.vertex_array(self.prog, [(vbo, "2f", "in_pos")])
         self.textures = {}         # name -> [texture, shape, index, smooth]
         self._u = {k: self.prog[k] for k in ("u_res", "u_kind", "u_space", "u_ppd", "u_eye", "u_center",
-                                             "u_size", "u_ori", "u_color", "u_sf", "u_phase", "u_contrast")
-                   if k in self.prog}
+                                             "u_size", "u_ori", "u_color", "u_sf", "u_phase", "u_contrast",
+                                             "u_texmap") if k in self.prog}
         if "u_tex" in self.prog:
             self.prog["u_tex"].value = 0
         self.set_geometry(geom)
@@ -134,26 +135,54 @@ class Renderer:
             return 3
         return self._deg_space
 
-    def _texture(self, prim):
-        img = prim.image
+    def _slots(self, name, img, smooth):
+        """Two textures per image stack (ping-pong), so the next frame can be uploaded while this one shows."""
         h, w = img.shape[:2]
-        rec = self.textures.get(prim.tex)
-        if rec is None or rec[1] != (h, w):
+        u8 = img.dtype == np.uint8
+        rec = self.textures.get(name)
+        if rec is None or rec["shape"] != (h, w) or rec["u8"] != u8:
             if rec is not None:
-                rec[0].release()
-            tex = self.ctx.texture((w, h), 1, dtype="f4")
-            tex.repeat_x = tex.repeat_y = False
-            rec = [tex, (h, w), None, None]
-            self.textures[prim.tex] = rec
-        tex = rec[0]
-        if rec[3] != prim.smooth:
-            f = self.mgl.LINEAR if prim.smooth else self.mgl.NEAREST
-            tex.filter = (f, f)
-            rec[3] = prim.smooth
-        if rec[2] != prim.tex_index:
-            tex.write(np.ascontiguousarray(img, dtype=np.float32).tobytes())
-            rec[2] = prim.tex_index
-        return tex
+                for t in rec["tex"]:
+                    t.release()
+            texs = []
+            for _ in range(2):
+                t = self.ctx.texture((w, h), 1, dtype="f1" if u8 else "f4")
+                t.repeat_x = t.repeat_y = False
+                texs.append(t)
+            rec = {"tex": texs, "idx": [None, None], "shape": (h, w), "u8": u8, "smooth": None, "cur": 0}
+            self.textures[name] = rec
+        if rec["smooth"] != smooth:
+            f = self.mgl.LINEAR if smooth else self.mgl.NEAREST
+            for t in rec["tex"]:
+                t.filter = (f, f)
+            rec["smooth"] = smooth
+        return rec
+
+    @staticmethod
+    def _upload(rec, slot, img, index):
+        data = np.ascontiguousarray(img, dtype=np.uint8 if rec["u8"] else np.float32)
+        rec["tex"][slot].write(data.tobytes())
+        rec["idx"][slot] = index
+
+    def _texture(self, prim):
+        rec = self._slots(prim.tex, prim.image, prim.smooth)
+        if prim.tex_index in rec["idx"]:
+            slot = rec["idx"].index(prim.tex_index)
+        else:                                   # not uploaded in advance: upload now (may cost this frame)
+            slot = 1 - rec["cur"]
+            self._upload(rec, slot, prim.image, prim.tex_index)
+        rec["cur"] = slot
+        self._set("u_texmap", (2.0, -1.0) if rec["u8"] else (1.0, 0.0))
+        return rec["tex"][slot]
+
+    def prefetch(self, frame):
+        """Upload images marked as coming next into the texture slot that is not on screen."""
+        for pr in frame.prims:
+            if pr.kind != "image" or pr.next_image is None:
+                continue
+            rec = self._slots(pr.tex, pr.image, pr.smooth)
+            if pr.next_index not in rec["idx"]:
+                self._upload(rec, 1 - rec["cur"], pr.next_image, pr.next_index)
 
     def draw_prim(self, pr):
         kind = KINDS[pr.kind]
@@ -180,6 +209,7 @@ class Renderer:
             self.draw_prim(pr)
         if frame.pd is not None:
             self.draw_pd(bool(frame.pd))
+        self.prefetch(frame)
 
     def draw_pd(self, on):
         from .stimuli.base import Prim
@@ -189,10 +219,11 @@ class Renderer:
 
     def release(self):
         for rec in self.textures.values():
-            try:
-                rec[0].release()
-            except Exception:
-                pass
+            for t in rec["tex"]:
+                try:
+                    t.release()
+                except Exception:
+                    pass
         self.textures.clear()
 
 
@@ -247,6 +278,8 @@ def reference_image(frame, geom: Geometry, size):
             img[m] = (v[..., None] * col)[m]
         elif pr.kind == "image":
             a = np.asarray(pr.image, float)
+            if np.asarray(pr.image).dtype == np.uint8:
+                a = a / 127.5 - 1.0
             ih, iw = a.shape
             u = np.clip(((lx / pr.w + 0.5) * iw).astype(int), 0, iw - 1)
             vv = np.clip(((0.5 - ly / pr.h) * ih).astype(int), 0, ih - 1)     # nearest sampling

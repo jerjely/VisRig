@@ -179,6 +179,52 @@ def _render(log):
         worst = max(float((np.abs(o.astype(int) - reference_image(f, g, (400, 225)).astype(int)).max(axis=2) > 2)
                           .mean()) for o, f in zip(out, frames))
         log.check(worst < 1e-3, "shader = numpy reference, %s degrees (%s, mismatch %.5f)" % (mode, name, worst))
+    _rfm_upload_ahead(log)
+
+
+def _rfm_upload_ahead(log):
+    """RFM through the GPU: every image right (8-bit textures), and the next image already uploaded
+    when its first refresh comes, so no texture upload falls into a frame that changes the image."""
+    import tempfile
+    from . import stimuli
+    from .geometry import Geometry
+    from .render import Renderer, offscreen, reference_image
+    from .stimuli.base import Context
+    d = tempfile.mkdtemp(prefix="visrig_st_")
+    path = os.path.join(d, "frames.npy")
+    np.save(path, np.random.default_rng(2).choice([-1.0, 0.0, 1.0], size=(5, 9, 16)).astype(np.float32))
+    r = stimuli.get("rfm")
+    p = r.clean({"frames_path": path, "n_repeats": 2, "interp": "nearest"})
+    c = Context(fps=60.0, width_px=400, height_px=225, ppd=10.0, seed=0)
+    frames = [f for f in r.frames(p, c) if f.prims]
+    ups, showing = [], [None]
+    orig, orig_draw = Renderer._upload, Renderer.draw
+
+    def spy(rec, slot, img, index):
+        ups.append((index, showing[0]))
+        return orig(rec, slot, img, index)
+
+    def draw(self, fr):
+        showing[0] = fr.prims[0].tex_index
+        return orig_draw(self, fr)
+    Renderer._upload = staticmethod(spy)
+    Renderer.draw = draw
+    try:
+        g = Geometry()
+        out, _ = offscreen(frames, g, (400, 225))
+    except Exception as e:
+        log.note("no OpenGL here (%s) - RFM upload check skipped" % str(e).splitlines()[0][:120])
+        return
+    finally:
+        Renderer._upload = staticmethod(orig)
+        Renderer.draw = orig_draw
+    worst = max(float((np.abs(o.astype(int) - reference_image(f, g, (400, 225)).astype(int)).max(axis=2) > 2)
+                      .mean()) for o, f in zip(out, frames))
+    n_img = 10
+    ahead = [i for i, now in ups if i > 0 and now == i - 1]
+    log.check(worst < 1e-3 and [i for i, _ in ups] == list(range(n_img)) and len(ahead) == n_img - 1,
+              "RFM images on the GPU = reference, 8-bit, each uploaded once, while the previous one shows "
+              "(%d/%d ahead, mismatch %.5f)" % (len(ahead), n_img - 1, worst))
 
 
 def _speck_lock_case(PupilDetector):
