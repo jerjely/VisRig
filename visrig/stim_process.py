@@ -73,6 +73,7 @@ class Engine:
         self.renderer = None
         self.fps = 60.0
         self.idle_mode = "grey"
+        self.spot = None              # RF spot finder: dict(azi, ele, diam, mode) shown between runs
         self.stop_req = False
         self.quit = False
         self.glfw = None
@@ -197,6 +198,10 @@ class Engine:
     def cmd_idle(self, mode):
         self.idle_mode = mode
 
+    def cmd_spot(self, spec):
+        """Show (dict) or hide (None) the RF spot-finder spot between runs."""
+        self.spot = spec
+
     def cmd_open_window(self, monitor_index, mode, gdict, assume_fps=0.0):
         self._close_window()
         glfw = self._glfw()
@@ -317,6 +322,16 @@ class Engine:
             fr = Frame(self._grid_prims(), False, True)
         else:
             fr = Frame((), False, False)
+        if self.spot:
+            sp = self.spot
+            mode = sp.get("mode", "flash")
+            if mode == "flash":
+                hz = float(sp.get("hz", 1.0)) or 1.0
+                c = 1.0 if int(time.perf_counter() * hz * 2) % 2 == 0 else -1.0
+            else:
+                c = 1.0 if mode == "white" else -1.0
+            fr = Frame(tuple(fr.prims) + (Prim("ellipse", float(sp["azi"]), float(sp["ele"]), float(sp["diam"]),
+                                               float(sp["diam"]), 0.0, (c, c, c)),), False, fr.pd)
         self.renderer.draw(fr)
         return self._flip()
 

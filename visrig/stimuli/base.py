@@ -57,7 +57,7 @@ GREY = ()                    # nothing on top of the grey background
 class Param:
     key: str
     label: str
-    kind: str                # float | int | str | bool | choice | floats | file
+    kind: str                # float | int | str | bool | choice | floats | file | table
     default: object
     tip: str = ""
     choices: tuple = ()
@@ -113,6 +113,8 @@ class Stimulus:
                     v = parse_floats(v)
                 elif p.kind == "choice":
                     v = v if v in p.choices else p.default
+                elif p.kind == "table":
+                    v = [dict(r) for r in v] if isinstance(v, (list, tuple)) else p.default
                 else:
                     v = str(v)
             except (TypeError, ValueError):

@@ -5,6 +5,8 @@ Rig controller for visual Neuropixels recordings. One desktop app runs the visua
 - **Stimuli**: the PsychoPy experiments of the rig rebuilt on a dedicated OpenGL renderer: Baden battery, drifting gratings, SC battery (sweeps, sweep speeds, blinks, looms at each location of a table), receptive field mapping (sparse noise), spontaneous (grey) and a photodiode sync test. Pick one, edit its parameters in the **Stimuli** tab (presets can be saved), press Run.
 - **Timing**: the stimulus runs in its own high-priority process. Every frame is drawn, flipped on the vertical refresh (exclusive full screen, like PsychoPy) and time-stamped; durations are counted in frames. The TTL edge is sent right after the flip that shows the change. The photodiode patch (bottom-left, same place as before) goes white whenever the TTL is high, so the OneBox ADC gives the true screen time.
 - **Pupil**: dark-pupil detection (threshold, opening, convex hull, ellipse fit) live on every camera frame, no neural network. It shows diameter, centre, whether the eye is moving (and which way) and whether the pupil is dilating or constricting, with 30 s traces and the TTL underneath. Blinks and half-closed lids come out as "lost". The video and a per-frame CSV are recorded during each run, on the same PC clock as the stimulus.
+- **Locations and RF spot finder**: the SC battery's location table (`stim_sequence.xlsx` layout) is edited in the app - load / save .xlsx, add rows. To centre the stimuli on the recorded cells, drag a flashing spot on a map of the screen (it appears on the stimulus monitor), watch the responses in Open Ephys and copy its azimuth / elevation to a row.
+- **Probe**: angled-insertion planner, a simpler [Pinpoint](https://www.braininitiative.org/toolmakers/resources/pinpoint/). Entry point (from bregma), angle from horizontal, direction and the manipulator distance give the depth below the surface and the tip of every shank (same formulas as the NPX angled distance calculator); or give a target and it sets entry and distance. Coronal, sagittal and top views show the 4 shanks and the recorded span; with the Allen CCF atlas (downloaded once, ~30 MB) it names the region at each tip and along the recorded span. The probe numbers are saved with every run.
 - **Calibration**: hold a ruler at the eye, record a short clip, scrub to a sharp frame, click two marks → pixels per mm. Pupil size is then shown and plotted in mm.
 - **Arduino**: TTL (G/H, same bytes as the PsychoPy experiments), IR LED (I/O), powers the photodiode.
 
@@ -24,8 +26,10 @@ Upload [`arduino/visrig_ttl/visrig_ttl.ino`](arduino/visrig_ttl/visrig_ttl.ino) 
 
 1. **Rig setup** (once): choose the stimulus monitor, *fullscreen*, and **Open stimulus window**; the refresh rate is measured. Check the picture width (lit area, cm) and eye distance (15 cm), or **Import from PsychoPy Monitor Center** (e.g. `OKN_monitors`). Set *Between runs show* → *pd_white* to place the photodiode on its patch. Connect the Arduino and send a **TTL test pulse**; run **Sync test** once and record it to measure the TTL → light delay.
 2. **Experiment tab**: enter mouse and session, **Start camera**, **Draw ROI** around the eye (needed: the black background is darker than the pupil), check the ellipse sits on the pupil, switch the **IR LED** on.
-3. Pick a stimulus, check the duration, **Run stimulus**. Esc on the stimulus screen or **Stop** ends a run early (the TTL goes low and the run is marked aborted).
-4. Optional: **Tools → Pupil scale calibration** for pupil size in mm.
+3. **Probe tab**: enter the angle and the manipulator distance (and the entry point for the atlas views).
+4. **Stimuli tab**: for the SC battery, find the receptive field with the spot finder and set the location rows.
+5. Pick a stimulus, check the duration, **Run stimulus**. Esc on the stimulus screen or **Stop** ends a run early (the TTL goes low and the run is marked aborted).
+6. Optional: **Tools → Pupil scale calibration** for pupil size in mm.
 
 ## Degrees
 
@@ -52,6 +56,7 @@ All times are `time.perf_counter()` seconds (QueryPerformanceCounter on Windows)
 - Baden: the 4 s grey now comes after every repeat except the last (the old repeat counter went up twice per repeat, so the grey was skipped from repeat 3 on).
 - SC battery: the black blink's TTL and photodiode stay on only for the 0.5 s blink (before 2 s), and the offset looms send their TTL (the old code checked the other routine's circle, so they never did).
 - RFM: the photodiode patch follows the TTL by default (the old file had none; set *Photodiode patch → off* for the old behaviour). Pixel interpolation can be switched from *linear (as PsychoPy)* to *nearest* for sharp squares.
+- SC battery: the table columns `repeatsPerStim`, `shortISIsec`, `longISIsec` were ignored by the old file (always 2 presentations, 0.5 s and 1 s blanks). That is still the default; tick *Use repeatsPerStim / shortISIsec / longISIsec from the table* to use them.
 - New: spontaneous (grey, TTL high for the whole period) and the sync test.
 
 ## Install from source

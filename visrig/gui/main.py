@@ -19,7 +19,7 @@ from ..stimuli.base import Context
 from ..version import __version__
 from . import theme
 from .theme import button
-from .widgets import ParamForm, PupilView, Traces, fmt_minutes, set_chip, status_chip
+from .widgets import ParamForm, PupilView, ScreenMap, Traces, fmt_minutes, set_chip, status_chip
 
 LONG_NAME = "Rig controller for visual Neuropixels recordings"
 
@@ -135,6 +135,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(central)
         self.tabs.addTab(self._experiment_tab(), "Experiment")
         self.tabs.addTab(self._stimuli_tab(), "Stimuli")
+        from ..probe import ProbePlan
+        from .probe_tab import ProbeTab
+        self.probe_tab = ProbeTab(ProbePlan.from_dict(self.s.get("probe")))
+        self.probe_tab.changed.connect(self._probe_changed)
+        self.tabs.addTab(self.probe_tab, "Probe")
         self.tabs.addTab(self._rig_tab(), "Rig setup")
         self.status = self.statusBar()
         self._menu()
@@ -178,6 +183,12 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("Session", self.e_session)
         f.addRow("Data folder", hd)
         f.addRow("Notes", self.e_notes)
+        hp = QtWidgets.QHBoxLayout()
+        self.lbl_probe = QtWidgets.QLabel("–")
+        hp.addWidget(self.lbl_probe, 1)
+        hp.addWidget(button("Probe…", slot=lambda: self.tabs.setCurrentWidget(self.probe_tab),
+                            tip="angled insertion: depth calculator and planner (Probe tab)"))
+        f.addRow("Probe", hp)
         ll.addWidget(g)
 
         g = QtWidgets.QGroupBox("Stimulus")
@@ -439,9 +450,112 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_est2 = QtWidgets.QLabel()
         self.lbl_est2.setWordWrap(True)
         rl.addWidget(self.lbl_est2)
+        rl.addWidget(self._spot_box())
         split.addWidget(right)
         split.setSizes([280, 1000])
         return split
+
+    def _spot_box(self):
+        g = QtWidgets.QGroupBox("RF spot finder - drag the spot (arrow keys nudge 1°, Shift 5°), watch the "
+                                "responses in Open Ephys, then copy the position to a location row")
+        self.spot_box = g
+        h = QtWidgets.QHBoxLayout(g)
+        self.map = ScreenMap()
+        self.map.setMinimumHeight(210)
+        self.map.moved.connect(lambda *_: self._spot_send())
+        h.addWidget(self.map, 1)
+        c = QtWidgets.QVBoxLayout()
+        self.cb_spot = QtWidgets.QCheckBox("Show spot on the stimulus screen")
+        self.cb_spot.toggled.connect(lambda *_: self._spot_send())
+        self.sp_spotd = QtWidgets.QDoubleSpinBox()
+        self.sp_spotd.setRange(1, 120)
+        self.sp_spotd.setValue(10)
+        self.sp_spotd.setSuffix(" deg")
+        self.sp_spotd.valueChanged.connect(lambda *_: self._spot_send())
+        self.c_spotm = QtWidgets.QComboBox()
+        self.c_spotm.addItems(["flash", "black", "white"])
+        self.c_spotm.currentTextChanged.connect(lambda *_: self._spot_send())
+        self.sp_spothz = QtWidgets.QDoubleSpinBox()
+        self.sp_spothz.setRange(0.1, 10)
+        self.sp_spothz.setValue(1.0)
+        self.sp_spothz.setSuffix(" Hz")
+        self.sp_spothz.valueChanged.connect(lambda *_: self._spot_send())
+        fl = QtWidgets.QFormLayout()
+        fl.addRow("Diameter", self.sp_spotd)
+        fl.addRow("Spot", self.c_spotm)
+        fl.addRow("Flash rate", self.sp_spothz)
+        c.addWidget(self.cb_spot)
+        c.addLayout(fl)
+        c.addWidget(button("→ Selected row (azi, ele)", "primary", self._spot_to_row))
+        c.addWidget(button("→ All rows", slot=lambda: self._spot_to_row(all_rows=True)))
+        c.addWidget(button("Spot to selected row", slot=self._row_to_spot))
+        n = QtWidgets.QLabel("No TTL is sent. The spot is hidden during runs.")
+        n.setProperty("muted", True)
+        n.setWordWrap(True)
+        c.addWidget(n)
+        c.addStretch(1)
+        h.addLayout(c)
+        g.setVisible(False)
+        return g
+
+    def _loc_table(self):
+        return self.form.widgets.get("locations")
+
+    def _spot_send(self):
+        a, e, _ = self.map.spot
+        self.map.spot[2] = self.sp_spotd.value()
+        self.map.update()
+        show = self.cb_spot.isChecked() and self.spot_box.isVisible() and not self.running
+        self.procs.stim_send("spot", {"azi": a, "ele": e, "diam": self.sp_spotd.value(),
+                                      "mode": self.c_spotm.currentText(), "hz": self.sp_spothz.value()}
+                             if show else None)
+        if show and not self.win_info.get("open"):
+            self.status.showMessage("Open the stimulus window (Rig setup) to see the spot", 5000)
+
+    def _spot_to_row(self, all_rows=False):
+        t = self._loc_table()
+        if t is None:
+            return
+        a, e, _ = self.map.spot
+        rows = range(len(t.rows())) if all_rows else [t.current()]
+        for r in rows:
+            t.set_cell(r, "azi", a)
+            t.set_cell(r, "ele", e)
+        self._update_map()
+
+    def _row_to_spot(self):
+        t = self._loc_table()
+        if t is None or t.current() < 0:
+            return
+        r = t.rows()[t.current()]
+        try:
+            self.map.spot[0], self.map.spot[1] = float(r["azi"]), float(r["ele"])
+        except (TypeError, ValueError, KeyError):
+            return
+        self._spot_send()
+
+    def _update_map(self):
+        g = self._geom_from_ui()
+        if g.mode == "linear":
+            w, h = g.screen_deg_linear()
+        else:
+            w, h = g.screen_deg_true()
+        self.map.set_extent(w / 2, h / 2)
+        self.map.pd = (g.pd_x_deg, g.pd_y_deg, g.pd_size_deg) if g.mode == "linear" else None
+        t = self._loc_table()
+        locs = []
+        if t is not None:
+            cur = t.current()
+            for i, r in enumerate(t.rows()):
+                try:
+                    locs.append((r.get("stimID", i + 1), float(r["azi"]), float(r["ele"]), i == cur))
+                except (TypeError, ValueError, KeyError):
+                    pass
+        self.map.locs = locs
+        self.map.update()
+
+    def _probe_changed(self):
+        self.lbl_probe.setText(self.probe_tab.summary_text())
 
     def _save_preset(self):
         st = self._cur_stim()
@@ -473,6 +587,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._cur_stim() and self._cur_stim().name == name:
             st = stimuli.get(name)
             self.form.build(st.params, st.clean(d.get("params", {})))
+            self._after_form()
             self._estimate()
         else:
             self.stim_list.setCurrentRow(names.index(name))
@@ -671,6 +786,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 break
         else:
             self.stim_list.setCurrentRow(0)
+        self._probe_changed()
         geo = s.get("window", {}).get("geometry")
         if geo:
             try:
@@ -695,6 +811,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s["detector"] = self._det_params()
         s["kin"] = {"move_thresh": self.sp_move.value(), "size_thresh": self.sp_size.value()}
         s["px_per_mm"] = self.sp_pxmm.value()
+        s["probe"] = self.probe_tab.plan.to_dict()
         cur = self._cur_stim()
         if cur:
             s["stimulus"] = cur.name
@@ -738,12 +855,25 @@ class MainWindow(QtWidgets.QMainWindow):
         vals = st.defaults()
         vals.update(self.s.get("stim_params", {}).get(st.name, {}))
         self.form.build(st.params, st.clean(vals))
+        self._after_form()
         self._estimate()
+
+    def _after_form(self):
+        st = self._cur_stim()
+        is_sc = st is not None and st.name == "sc_battery"
+        self.spot_box.setVisible(is_sc)
+        t = self._loc_table()
+        if t is not None:
+            t.changed.connect(self._update_map)
+            t.selected.connect(lambda *_: self._update_map())
+        self._update_map()
+        self._spot_send()
 
     def _defaults(self):
         st = self._cur_stim()
         if st:
             self.form.build(st.params, st.defaults())
+            self._after_form()
             self._estimate()
 
     def _ctx(self):
@@ -784,6 +914,10 @@ class MainWindow(QtWidgets.QMainWindow):
         lab = {q.key: q.label for q in st.params}
         diff = []
         for k, v in p.items():
+            if k == "locations":
+                locs = ["%s (azi %s, ele %s)" % (r.get("stimID", "?"), r.get("azi"), r.get("ele")) for r in v]
+                diff.append("Locations: <b>%s</b>" % ("; ".join(locs) if locs else "none"))
+                continue
             dv = st.clean({k: d[k]})[k]
             if v != dv:
                 diff.append("%s: <b>%s</b>" % (lab.get(k, k), ", ".join("%g" % x for x in v) if isinstance(v, list)
@@ -823,7 +957,7 @@ class MainWindow(QtWidgets.QMainWindow):
         base = self._out_base(st)
         meta = {"mouse": self.e_mouse.text().strip(), "session": self.e_session.text().strip(),
                 "notes": self.e_notes.text(), "ir_led": self.ir_on, "camera_recording": False,
-                "pupil_px_per_mm": self.sp_pxmm.value(),
+                "pupil_px_per_mm": self.sp_pxmm.value(), "probe": self.probe_tab.meta(),
                 "pc_time": datetime.datetime.now().isoformat(timespec="seconds")}
         self.pending_run = (st, p, base, meta)
         self._set_running(True)
@@ -859,6 +993,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _set_running(self, on):
         self.running = on
+        if hasattr(self, "map"):
+            self._spot_send()
         self.b_run.setEnabled(not on)
         self.b_stop.setEnabled(on)
         self.stim_list.setEnabled(not on)
@@ -924,6 +1060,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_geom_label(self):
         self.lbl_geom.setText(self._geom_from_ui().describe())
+        if hasattr(self, "map"):
+            self._update_map()
 
     def _import_psychopy(self):
         mons = find_psychopy_monitors()

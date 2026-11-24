@@ -109,6 +109,20 @@ def _stimuli(log):
     return path
 
 
+def _probe(log):
+    log.w("Probe planner")
+    from .probe import ProbePlan
+    pl = ProbePlan(pitch=45, yaw=90, distance=1230.3657992645926)
+    sm = pl.summary()
+    log.check(abs(sm["depth_below_surface"] - 870) < 1e-6 and abs(sm["horizontal_travel"] - 870) < 1e-6,
+              "45 deg, 1230.37 um travelled -> 870 um deep, 870 um lateral (= NPX distance calculator)")
+    pl.target_dv = pl.surface_dv + 870
+    r = pl.plan_to_target()
+    log.check(abs(r["distance"] - 1230.3658) < 1e-3, "plan to a target 870 um below the surface: %.1f um" % r["distance"])
+    tips = pl.tips()
+    log.check(len(tips) == 4 and abs(np.linalg.norm(tips[0] - tips[3]) - 750) < 1e-6, "4 shanks, 250 um apart")
+
+
 def _render(log):
     log.w("Shader")
     from .geometry import Geometry
@@ -273,6 +287,7 @@ def run_selftest(out_path):
     log.w("Python %s, %s %s" % (platform.python_version(), platform.system(), platform.machine()))
     try:
         path = _stimuli(log)
+        _probe(log)
         _render(log)
         _pupil(log)
         _gui(log)

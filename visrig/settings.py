@@ -29,6 +29,7 @@ DEFAULTS = {
     "detector": {},
     "kin": {"move_thresh": 20.0, "size_thresh": 8.0},
     "px_per_mm": 0.0,
+    "probe": {},
     "window": {},
 }
 

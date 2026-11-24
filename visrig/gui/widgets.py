@@ -17,32 +17,58 @@ class ParamForm(QtWidgets.QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.lay = QtWidgets.QHBoxLayout(self)
-        self.lay.setContentsMargins(0, 0, 0, 0)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.top = QtWidgets.QVBoxLayout()
+        outer.addLayout(self.top)
+        self.lay = QtWidgets.QHBoxLayout()
+        outer.addLayout(self.lay)
+        outer.addStretch(1)
         self.columns = 2
         self.editors = {}
+        self.widgets = {}
         self.params = []
 
     def build(self, params, values):
-        while self.lay.count():
-            it = self.lay.takeAt(0)
-            w = it.widget()
-            if w is not None:
-                w.hide()
-                w.deleteLater()
+        for lay in (self.top, self.lay):
+            while lay.count():
+                it = lay.takeAt(0)
+                w = it.widget()
+                if w is not None:
+                    w.hide()
+                    w.deleteLater()
         colw = []
         for _ in range(self.columns):
             cw = QtWidgets.QWidget()
             QtWidgets.QVBoxLayout(cw).setContentsMargins(0, 0, 0, 0)
             self.lay.addWidget(cw, 1, QtCore.Qt.AlignTop)
             colw.append(cw)
-        self.editors, self.params = {}, params
+        self.editors, self.widgets, self.params = {}, {}, params
         groups = collections.OrderedDict()
         for p in params:
             groups.setdefault(p.group or "Settings", []).append(p)
         cols = [0] * self.columns                 # rows used per column: put each group in the shortest one
         for g, ps in groups.items():
+            wide = any(p.kind == "table" for p in ps)
             box = QtWidgets.QGroupBox(g)
+            if wide:                                   # tables get the full width, above the columns
+                vb = QtWidgets.QVBoxLayout(box)
+                fl = QtWidgets.QFormLayout()
+                fl.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
+                for p in ps:
+                    ed = self._editor(p, values.get(p.key, p.default))
+                    if p.tip:
+                        ed.setToolTip(p.tip)
+                    if p.kind == "table":
+                        vb.addWidget(ed)
+                    else:
+                        ed.setMinimumWidth(320 if p.kind in ("file", "floats", "str") else 140)
+                        lab = QtWidgets.QLabel(p.label)
+                        lab.setToolTip(p.tip)
+                        fl.addRow(lab, ed)
+                vb.addLayout(fl)
+                self.top.addWidget(box)
+                continue
             form = QtWidgets.QFormLayout(box)
             form.setLabelAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
             form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldsStayAtSizeHint)
@@ -53,6 +79,7 @@ class ParamForm(QtWidgets.QWidget):
                     lab.setToolTip(p.tip)
                     ed.setToolTip(p.tip)
                 ed.setMinimumWidth(320 if p.kind in ("file", "floats", "str") else 140)
+                self.widgets[p.key] = ed
                 form.addRow(lab, ed)
             c = cols.index(min(cols))
             colw[c].layout().addWidget(box)
@@ -103,6 +130,11 @@ class ParamForm(QtWidgets.QWidget):
             h.addWidget(le, 1)
             h.addWidget(b)
             get = le.text
+        elif p.kind == "table":
+            e = LocationTable(v)
+            e.changed.connect(self.changed)
+            get = e.rows
+            self.widgets[p.key] = e
         elif p.kind == "floats":
             e = QtWidgets.QLineEdit(", ".join("%g" % x for x in v) if isinstance(v, (list, tuple)) else str(v))
             e.textChanged.connect(self.changed)
@@ -116,6 +148,258 @@ class ParamForm(QtWidgets.QWidget):
 
     def values(self):
         return {k: g() for k, g in self.editors.items()}
+
+
+# ---------------------------------------------------------------------- location table
+class LocationTable(QtWidgets.QWidget):
+    """Editable stim_sequence table: one row per location. Load / save .xlsx like the PsychoPy file."""
+    changed = QtCore.Signal()
+    selected = QtCore.Signal(int)
+
+    def __init__(self, rows, parent=None):
+        super().__init__(parent)
+        from ..stimuli.sc_battery import COLUMNS
+        self.cols = list(COLUMNS)
+        for r in rows or []:
+            for k in r:
+                if k not in self.cols:
+                    self.cols.append(k)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.t = QtWidgets.QTableWidget(0, len(self.cols))
+        self.t.setHorizontalHeaderLabels(self.cols)
+        self.t.verticalHeader().setDefaultSectionSize(24)
+        self.t.setMinimumHeight(120)
+        self.t.setMaximumHeight(200)
+        self.t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.t.setSelectionMode(QtWidgets.QAbstractItemView.SingleSelection)
+        self.t.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.t.itemChanged.connect(lambda *_: self.changed.emit())
+        self.t.currentCellChanged.connect(lambda r, *_: self.selected.emit(r))
+        lay.addWidget(self.t)
+        hb = QtWidgets.QHBoxLayout()
+        for txt, fn in (("+ Row", self._add), ("Duplicate", self._dup), ("Remove", self._remove),
+                        ("Load .xlsx / .csv…", self._load), ("Save as…", self._save)):
+            b = QtWidgets.QPushButton(txt)
+            b.clicked.connect(fn)
+            hb.addWidget(b)
+        hb.addStretch(1)
+        self.info = QtWidgets.QLabel("")
+        self.info.setProperty("muted", True)
+        hb.addWidget(self.info)
+        lay.addLayout(hb)
+        self.set_rows(rows)
+
+    def set_rows(self, rows):
+        self.t.blockSignals(True)
+        self.t.setRowCount(0)
+        for r in rows or []:
+            self._append(r)
+        self.t.blockSignals(False)
+        if self.t.rowCount():
+            self.t.selectRow(0)
+        self.changed.emit()
+
+    def _append(self, r):
+        i = self.t.rowCount()
+        self.t.insertRow(i)
+        for c, k in enumerate(self.cols):
+            v = r.get(k, "")
+            txt = "" if v is None else ("%g" % v if isinstance(v, float) else str(v))
+            self.t.setItem(i, c, QtWidgets.QTableWidgetItem(txt))
+
+    def rows(self):
+        out = []
+        for i in range(self.t.rowCount()):
+            r = {}
+            for c, k in enumerate(self.cols):
+                it = self.t.item(i, c)
+                txt = it.text().strip() if it else ""
+                if txt == "":
+                    r[k] = None
+                    continue
+                try:
+                    f = float(txt)
+                    r[k] = int(f) if f.is_integer() and "." not in txt else f
+                except ValueError:
+                    r[k] = txt
+            out.append(r)
+        return out
+
+    def current(self):
+        return self.t.currentRow()
+
+    def set_cell(self, row, key, value):
+        if 0 <= row < self.t.rowCount() and key in self.cols:
+            self.t.item(row, self.cols.index(key)).setText("%g" % value if isinstance(value, float) else str(value))
+
+    def _add(self):
+        from ..stimuli.sc_battery import DEFAULT_ROW
+        rows = self.rows()
+        r = dict(rows[-1] if rows else DEFAULT_ROW)
+        r["stimID"] = "loc%02d" % (len(rows) + 1)
+        self.t.blockSignals(True)
+        self._append(r)
+        self.t.blockSignals(False)
+        self.t.selectRow(self.t.rowCount() - 1)
+        self.changed.emit()
+
+    def _dup(self):
+        i = self.t.currentRow()
+        rows = self.rows()
+        if 0 <= i < len(rows):
+            r = dict(rows[i])
+            r["stimID"] = "%s_copy" % r.get("stimID", "loc")
+            self.t.blockSignals(True)
+            self._append(r)
+            self.t.blockSignals(False)
+            self.changed.emit()
+
+    def _remove(self):
+        i = self.t.currentRow()
+        if i >= 0:
+            self.t.removeRow(i)
+            self.changed.emit()
+
+    def _load(self):
+        from ..stimuli.sc_battery import load_table
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Location table", "",
+                                                        "Tables (*.xlsx *.xlsm *.csv);;All files (*)")
+        if not path:
+            return
+        try:
+            rows = load_table(path)
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "VisRig", "Could not read %s:\n%s" % (path, e))
+            return
+        for r in rows:
+            for k in r:
+                if k not in self.cols:
+                    self.cols.append(k)
+        self.t.setColumnCount(len(self.cols))
+        self.t.setHorizontalHeaderLabels(self.cols)
+        self.set_rows(rows)
+        self.info.setText("loaded %s" % path.replace("\\", "/").split("/")[-1])
+
+    def _save(self):
+        from ..stimuli.sc_battery import save_table
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save location table", "stim_sequence.xlsx",
+                                                        "Excel (*.xlsx);;CSV (*.csv)")
+        if path:
+            save_table(path, self.rows())
+            self.info.setText("saved %s" % path.replace("\\", "/").split("/")[-1])
+
+
+# ---------------------------------------------------------------------- RF spot finder
+class ScreenMap(QtWidgets.QWidget):
+    """The stimulus screen in degrees: grid, the table's locations and a spot you can drag."""
+    moved = QtCore.Signal(float, float)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(420, 240)
+        self.setFocusPolicy(QtCore.Qt.StrongFocus)
+        self.ext = (85.0, 48.0)          # half width / height (deg)
+        self.spot = [20.0, -5.0, 5.0]   # azi, ele, diameter
+        self.locs = []                   # [(id, azi, ele, selected)]
+        self.pd = None
+
+    def set_extent(self, half_w, half_h):
+        self.ext = (half_w, half_h)
+        self.update()
+
+    def _tf(self):
+        hw, hh = self.ext
+        m = 18
+        s = min((self.width() - 2 * m) / (2 * hw), (self.height() - 2 * m) / (2 * hh))
+        cx, cy = self.width() / 2, self.height() / 2
+        return s, cx, cy
+
+    def to_px(self, a, e):
+        s, cx, cy = self._tf()
+        return QtCore.QPointF(cx + a * s, cy - e * s)
+
+    def to_deg(self, p):
+        s, cx, cy = self._tf()
+        return (p.x() - cx) / s, -(p.y() - cy) / s
+
+    def paintEvent(self, ev):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.fillRect(self.rect(), QtGui.QColor("#0b1224"))
+        hw, hh = self.ext
+        s, cx, cy = self._tf()
+        scr = QtCore.QRectF(self.to_px(-hw, hh), self.to_px(hw, -hh))
+        p.fillRect(scr, QtGui.QColor("#7f7f7f"))
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 60), 1))
+        for d in range(-180, 181, 10):
+            if -hw <= d <= hw:
+                p.drawLine(self.to_px(d, -hh), self.to_px(d, hh))
+            if -hh <= d <= hh:
+                p.drawLine(self.to_px(-hw, d), self.to_px(hw, d))
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 140), 1))
+        p.drawLine(self.to_px(0, -hh), self.to_px(0, hh))
+        p.drawLine(self.to_px(-hw, 0), self.to_px(hw, 0))
+        p.setPen(QtGui.QColor("#dfe6f0"))
+        f = p.font()
+        f.setPointSize(8)
+        p.setFont(f)
+        for d in range(-80, 81, 20):
+            if -hw <= d <= hw:
+                p.drawText(self.to_px(d, -hh) + QtCore.QPointF(-8, 13), "%d" % d)
+        for d in range(-40, 41, 20):
+            if -hh <= d <= hh:
+                p.drawText(self.to_px(-hw, d) + QtCore.QPointF(-17, 4), "%d" % d)
+        if self.pd:
+            x, y, dd = self.pd
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor("#000000"))
+            p.drawEllipse(self.to_px(x, y), dd / 2 * s, dd / 2 * s)
+        for lid, a, e, sel in self.locs:
+            p.setPen(QtGui.QPen(QtGui.QColor(theme.GOLD if sel else "#ffffff"), 2 if sel else 1))
+            p.setBrush(QtCore.Qt.NoBrush)
+            q = self.to_px(a, e)
+            p.drawEllipse(q, 5, 5)
+            p.drawText(q + QtCore.QPointF(7, -6), str(lid))
+        a, e, d = self.spot
+        p.setPen(QtGui.QPen(QtGui.QColor(theme.ACCENT), 2))
+        p.setBrush(QtGui.QColor(31, 159, 214, 90))
+        p.drawEllipse(self.to_px(a, e), max(3.0, d / 2 * s), max(3.0, d / 2 * s))
+        p.setPen(QtGui.QColor("white"))
+        p.drawText(QtCore.QRectF(6, 2, self.width() - 12, 16), QtCore.Qt.AlignRight,
+                   "spot azi %.1f  ele %.1f  (%.0f deg)" % (a, e, d))
+
+    def _set_from(self, pos):
+        a, e = self.to_deg(pos)
+        hw, hh = self.ext
+        a = max(-hw, min(hw, a))
+        e = max(-hh, min(hh, e))
+        if QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.ShiftModifier:
+            a, e = round(a), round(e)
+        else:
+            a, e = round(a * 2) / 2, round(e * 2) / 2
+        self.spot[0], self.spot[1] = a, e
+        self.update()
+        self.moved.emit(a, e)
+
+    def mousePressEvent(self, ev):
+        self.setFocus()
+        self._set_from(ev.position())
+
+    def mouseMoveEvent(self, ev):
+        if ev.buttons() & QtCore.Qt.LeftButton:
+            self._set_from(ev.position())
+
+    def keyPressEvent(self, ev):
+        step = 5.0 if ev.modifiers() & QtCore.Qt.ShiftModifier else 1.0
+        d = {QtCore.Qt.Key_Left: (-step, 0), QtCore.Qt.Key_Right: (step, 0), QtCore.Qt.Key_Up: (0, step),
+             QtCore.Qt.Key_Down: (0, -step)}.get(ev.key())
+        if d is None:
+            return super().keyPressEvent(ev)
+        self.spot[0] += d[0]
+        self.spot[1] += d[1]
+        self.update()
+        self.moved.emit(self.spot[0], self.spot[1])
 
 
 # ---------------------------------------------------------------------- pupil view
