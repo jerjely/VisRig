@@ -1233,7 +1233,20 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.pending_run:
             return
         st, p, base, meta = self.pending_run
+        if self.cb_rec.isChecked() and not self.cam_open \
+                and not getattr(self, "_cam_wait_done", False):
+            # start the camera BEFORE the stimulus: opening a USB camera mid-run costs frames, and the
+            # pupil would not be recorded at all
+            self._cam_wait_done = True
+            self._cam_wait_until = time.time() + 12.0
+            self._log("Starting the camera first (Record pupil is on)…")
+            self.lbl_run.setText("Starting the camera…")
+            self._toggle_camera()
+            return
+        self._cam_wait_done = False
+        self._cam_wait_until = None
         self.pending_run = None
+        meta["ir_sync"] = self.cb_irsync.isChecked() and self.ir_on and self.cb_rec.isChecked() and self.cam_open
         os.makedirs(os.path.dirname(base), exist_ok=True)
         self.run_base = base
         self._rec_by_run = False
@@ -1248,6 +1261,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.subtitle.setText("Running: %s" % st.label)
 
     def _stop(self):
+        self._cam_wait_done = False
+        self._cam_wait_until = None
         if self.pending_run:
             self.pending_run = None
             self._set_running(False)
@@ -1516,6 +1531,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ================================================================== messages from the processes
     def _poll(self):
+        wu = getattr(self, "_cam_wait_until", None)
+        if wu and self.pending_run and not self.cam_open and time.time() > wu:
+            self._log("⚠ The camera did not start - running WITHOUT pupil recording")
+            self._start_pending()
         for _ in range(50):
             try:
                 m = self.procs.stim_msg.get_nowait()
@@ -1647,6 +1666,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.b_cam.setProperty("good", not self.cam_open)
             self.b_cam.style().unpolish(self.b_cam)
             self.b_cam.style().polish(self.b_cam)
+            if self.cam_open and self.pending_run and getattr(self, "_cam_wait_until", None):
+                QtCore.QTimer.singleShot(1500, self._start_pending)   # let the camera settle, then run
             if self.cam_open:
                 set_chip(self.chip_cam, "Camera", "ok")
                 self._log("Camera: %s %d×%d" % (d["name"], d["width"], d["height"]))
