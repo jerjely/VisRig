@@ -484,5 +484,7 @@ def run_selftest(out_path):
         log.check(False, "crashed:\n" + traceback.format_exc())
     log.w("")
     log.w("SELF-TEST %s: %d failed, %d notes" % ("PASSED" if not log.fails else "FAILED", len(log.fails), len(log.notes)))
+    for m in log.fails:                      # repeated at the end, where a CI log shows them
+        log.w("  FAILED: " + m.splitlines()[0][:300])
     log.f.close()
     return 1 if log.fails else 0
