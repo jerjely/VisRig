@@ -301,6 +301,21 @@ class Engine:
     def cmd_stop(self):
         self.stop_req = True
 
+    def _ir_blink(self, off_s=0.1, after_s=0.5):
+        """Camera sync: IR LED off for off_s (the eye image dims), then on again; screen keeps refreshing.
+        Returns [t_off_sent, t_on_sent] on the perf_counter clock."""
+        self.ard.ir(False)
+        t_off = time.perf_counter()
+        self.shared["ir"].value = 0
+        while time.perf_counter() < t_off + off_s:
+            self._idle_frame()
+        self.ard.ir(True)
+        t_on = time.perf_counter()
+        self.shared["ir"].value = 1
+        while time.perf_counter() < t_on + after_s:
+            self._idle_frame()
+        return [t_off, t_on]
+
     # ------------------------------------------------------------------ drawing
     def _flip(self):
         self.glfw.swap_buffers(self.win)
@@ -408,6 +423,13 @@ class Engine:
             self.ard.ttl(False)
         self.shared["running"].value = 1
         self.send("run_started", {"stimulus": name, "frames": total, "fps": self.fps, "base": out_base})
+        ir_sync = []
+        do_blink = bool(meta.get("ir_sync")) and self.ard.ok and self.ard.ir_state
+        if do_blink:
+            t_end = time.perf_counter() + 0.5            # let the camera settle on the lit image first
+            while time.perf_counter() < t_end:
+                self._idle_frame()
+            ir_sync.append(self._ir_blink())
         t_run0 = None
         last_msg = 0.0
         label = ""
@@ -505,6 +527,8 @@ class Engine:
                 events.append(cur)
                 f_ev.write(json.dumps(cur, default=str) + "\n")
             n_frames = i + 1
+            if do_blink and not self.quit:
+                ir_sync.append(self._ir_blink())
         finally:
             gc.enable()
             self.shared["running"].value = 0
@@ -520,8 +544,11 @@ class Engine:
                    "dropped": dropped, "mean_interval_ms": mean_iv * 1000, "sd_interval_ms": sd_iv * 1000,
                    "max_interval_ms": max_iv * 1000, "events": len(events), "ttl_edges": edge,
                    "duration_s": (prev_t - t_run0) if (prev_t and t_run0) else 0.0, "base": out_base,
-                   "ttl_sent": self.ard.ok}
+                   "ttl_sent": self.ard.ok, "ir_sync": ir_sync}
         info["summary"] = summary
+        if ir_sync:
+            info["ir_sync"] = {"blinks": ir_sync, "note": "IR LED switched off/on (send times, perf_counter s) to "
+                               "measure the camera delay; see _camera_sync.json"}
         info["end_unix"] = time.time()
         with open(out_base + "_run.json", "w", encoding="utf-8") as f:
             json.dump(info, f, indent=1, default=str)

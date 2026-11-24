@@ -229,10 +229,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.b_stop = button("■  Stop", "danger", self._stop)
         self.b_stop.setEnabled(False)
         self.cb_rec = QtWidgets.QCheckBox("Record pupil during the run")
+        self.cb_irsync = QtWidgets.QCheckBox("IR sync blinks")
+        self.cb_irsync.setToolTip("switch the IR LED off for 0.1 s before and after the run: the dip in the eye video\n"
+                                  "measures the camera delay, and the pupil file gets exposure-corrected times")
         hb.addWidget(self.b_run)
         hb.addWidget(self.b_stop)
         hb.addStretch(1)
         hb.addWidget(self.cb_rec)
+        hb.addWidget(self.cb_irsync)
         rl.addLayout(hb)
         self.prog = QtWidgets.QProgressBar()
         self.prog.setRange(0, 1000)
@@ -740,6 +744,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.e_dir.setText(se.get("data_dir", ""))
         self.e_notes.setText(se.get("notes", ""))
         self.cb_rec.setChecked(bool(s.get("record_pupil", True)))
+        self.cb_irsync.setChecked(bool(s.get("ir_sync", True)))
         d = s["display"]
         self.c_mode.setCurrentIndex({"fullscreen": 0, "borderless": 1}.get(d.get("mode"), 2))
         self.sp_fps.setValue(float(d.get("assume_fps", 0)))
@@ -810,6 +815,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s["session"] = {"mouse": self.e_mouse.text().strip(), "session": self.e_session.text().strip(),
                         "data_dir": self.e_dir.text().strip(), "notes": self.e_notes.text()}
         s["record_pupil"] = self.cb_rec.isChecked()
+        s["ir_sync"] = self.cb_irsync.isChecked()
         s["display"] = {"monitor": self.c_mon.currentIndex() if self.c_mon.count() else s["display"].get("monitor", 1),
                         "mode": ["fullscreen", "borderless", "window"][self.c_mode.currentIndex()],
                         "assume_fps": self.sp_fps.value(), "idle": self.c_idle.currentText()}
@@ -967,6 +973,7 @@ class MainWindow(QtWidgets.QMainWindow):
         meta = {"mouse": self.e_mouse.text().strip(), "session": self.e_session.text().strip(),
                 "notes": self.e_notes.text(), "ir_led": self.ir_on, "camera_recording": False,
                 "pupil_px_per_mm": self.sp_pxmm.value(), "probe": self.probe_tab.meta(),
+                "ir_sync": self.cb_irsync.isChecked() and self.ir_on and self.cb_rec.isChecked() and self.cam_open,
                 "pc_time": datetime.datetime.now().isoformat(timespec="seconds")}
         self.pending_run = (st, p, base, meta)
         self._set_running(True)
@@ -1017,6 +1024,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if getattr(self, "_rec_by_run", False):
             self.procs.cam_send("rec_stop")
             self._rec_by_run = False
+            if d.get("ir_sync"):
+                self._pending_camsync = (d["base"] + "_pupil.csv", d["ir_sync"])
         if not d.get("ok"):
             self._log("Run not started: %s" % d.get("error"))
             self.lbl_run.setText("Not started: %s" % d.get("error"))
@@ -1195,6 +1204,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tester.show()
         self.tester.raise_()
 
+    def _camsync(self, path, blinks):
+        from ..camsync import analyze
+        try:
+            r = analyze(path, blinks)
+        except Exception as e:
+            self._log("Camera sync: could not analyse %s (%s)" % (os.path.basename(path), e))
+            return
+        if "delay_ms" in r:
+            self._log("Camera sync: frames arrive %.0f ms after the light change (spread %.0f ms over %d transitions, "
+                      "frame %.1f ms) - pupil CSV has t_exposure = t - %.0f ms" % (
+                          r["delay_ms"], r["delay_spread_ms"], r["n_transitions"], r["frame_interval_ms"],
+                          r["delay_ms"]))
+        else:
+            errs = "; ".join(b.get("error", "") for b in r["blinks"] if b.get("error"))
+            self._log("⚠ Camera sync: no delay measured - %s" % (errs or "no blinks found"))
+
     def _calib_applied(self, v):
         self.sp_pxmm.setValue(v)
         self._log("Pupil scale set: %.3f px per mm" % v)
@@ -1359,6 +1384,10 @@ class MainWindow(QtWidgets.QMainWindow):
                       "Pupil recording stopped (%d frames)" % d.get("frames", 0))
             if not self.recording and getattr(self, "calib", None) is not None:
                 self.calib.recording_done(d["base"])
+            pend = getattr(self, "_pending_camsync", None)
+            if not self.recording and pend and os.path.normpath(pend[0]) == os.path.normpath(d["base"] + "_pupil.csv"):
+                self._pending_camsync = None
+                QtCore.QTimer.singleShot(300, lambda p=pend: self._camsync(*p))
         elif kind == "error":
             self._log("⚠ " + str(d).splitlines()[0])
             if "did not open" in str(d):

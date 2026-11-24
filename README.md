@@ -9,6 +9,7 @@ Rig controller for visual Neuropixels recordings. One desktop app runs the visua
 - **Probe**: angled-insertion planner, a simpler [Pinpoint](https://www.braininitiative.org/toolmakers/resources/pinpoint/). Entry point (from bregma), angle from horizontal, direction and the manipulator distance give the depth below the surface and the tip of every shank (same formulas as the NPX angled distance calculator); or give a target and it sets entry and distance. Coronal, sagittal and top views show the 4 shanks and the recorded span; with the Allen CCF atlas (downloaded once, ~30 MB) it names the region at each tip and along the recorded span. The probe numbers are saved with every run.
 - **Arduino firmware from the app**: Tools → *Arduino firmware* writes the rig sketch with your pin numbers (or the tester sketch), compiles and uploads it with arduino-cli - the one inside an installed Arduino IDE 2, or one VisRig downloads from arduino.cc on request. The board core is installed the first time (asked). *Save .ino* gives the sketch for the Arduino IDE instead.
 - **Sync tester**: without the OneBox, a second Arduino with the tester sketch stands in for its ADC: rig Arduino TTL pin → tester D2, photodiode signal → tester A0, grounds together. Tools → *Sync tester* shows the photodiode trace and TTL, the TTL → light delay (µs time stamps), and compares a run's `_ttl.csv` with what the tester saw: missing / extra TTL edges, timing jitter of the TTL sends and the monitor's flip → light delay.
+- **Camera sync**: camera frames are stamped when they reach the PC, which is later than their exposure (USB cameras: often 30–100 ms). With *IR sync blinks* on, the IR LED goes off for 0.1 s before and after each run; the dip in the eye video against the send time of the off / on commands gives the camera delay (`_camera_sync.json`), and the pupil CSV gets `t_exposure = t − delay` (± half a frame). This replaces filming the screen.
 - **Calibration**: hold a ruler at the eye, record a short clip, scrub to a sharp frame, click two marks → pixels per mm. Pupil size is then shown and plotted in mm.
 - **Arduino**: TTL (G/H, same bytes as the PsychoPy experiments), IR LED (I/O), powers the photodiode.
 
@@ -47,7 +48,8 @@ In *data folder / mouse / date_s<session>/*, named `<time>_<mouse>_s<session>_<s
 | `_ttl.csv` | every TTL edge: level, PC time sent, flip time, frame - match these to the OneBox TTL edges to put everything on Neuropixels time |
 | `_frames.csv` | every frame: flip time, interval, TTL, photodiode, event, dropped |
 | `_run.json` | stimulus parameters, geometry, refresh, Arduino, summary (dropped frames, frame-time SD) |
-| `_pupil.avi`, `_pupil.csv` | eye video and per frame: PC time, centre, diameter, axes, confidence, TTL, event, IR LED |
+| `_pupil.avi`, `_pupil.csv` | eye video and per frame: PC arrival time, exposure-corrected time (`t_exposure`, with IR sync blinks), centre, diameter, axes, confidence, TTL, event, IR LED, image brightness |
+| `_camera_sync.json` | camera delay measured from the IR sync blinks |
 | `session_log.csv` | one line per run |
 
 All times are `time.perf_counter()` seconds (QueryPerformanceCounter on Windows), the same clock in every file.

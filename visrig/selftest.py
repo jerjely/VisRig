@@ -144,6 +144,20 @@ def _sync(log):
                                                                                     c["send_jitter_sd_ms"]))
 
 
+def _camsync(log):
+    log.w("Camera sync")
+    from .camsync import blink_delays
+    t = np.arange(0, 4, 1 / 30.0)
+    lum = np.full(t.size, 90.0)
+    true = 0.06
+    for t_off in (1.0, 3.0):
+        lum[(t - true >= t_off) & (t - true < t_off + 0.1)] = 25.0
+    r = blink_delays(t, lum, [(1.0, 1.1), (3.0, 3.1)])
+    ds = [v for b in r for k, v in b.items() if k.endswith("_delay_ms")]
+    log.check(len(ds) == 4 and all(60 <= d <= 60 + 34 for d in ds),
+              "IR blink dips found, camera delay %.0f-%.0f ms (true 60 ms + up to one frame)" % (min(ds), max(ds)))
+
+
 def _render(log):
     log.w("Shader")
     from .geometry import Geometry
@@ -310,6 +324,7 @@ def run_selftest(out_path):
         path = _stimuli(log)
         _probe(log)
         _sync(log)
+        _camsync(log)
         _render(log)
         _pupil(log)
         _gui(log)

@@ -10,7 +10,8 @@ Camera index -1 is a simulated eye (for trying the app and the self-test).
 Recording files (base path given by the GUI):
     <base>_pupil.avi   MJPG video (grey)
     <base>_pupil.csv   frame, t (perf_counter s), cam_ms (driver time stamp if any), cx, cy,
-                       diameter, major, minor, angle, area, confidence, valid, ttl, event, ir
+                       diameter, major, minor, angle, area, confidence, valid, ttl, event, ir,
+                       lum (mean image brightness - shows the IR sync blinks)
 """
 from __future__ import annotations
 
@@ -28,9 +29,11 @@ from .detector import Kinematics, PupilDetector, SyntheticEye
 
 
 class _Grabber(threading.Thread):
-    def __init__(self, cap, sim=None, sim_fps=60.0, file_fps=0.0):
+    def __init__(self, cap, sim=None, sim_fps=60.0, file_fps=0.0, ir=None, sim_delay=0.05):
         super().__init__(daemon=True)
         self.cap, self.sim, self.sim_fps, self.file_fps = cap, sim, sim_fps, file_fps
+        self.ir, self.sim_delay = ir, sim_delay         # simulated eye: IR state, camera delay to simulate
+        self.ir_hist = []
         self.q = queue.Queue(maxsize=240)
         self.running = True
         self.dropped = 0
@@ -46,6 +49,12 @@ class _Grabber(threading.Thread):
                     time.sleep(d)
                 frame = self.sim.frame(1.0 / self.sim_fps)
                 t, cam_ms = time.perf_counter(), math.nan
+                if self.ir is not None:                  # the simulated image dims while the IR LED was off,
+                    self.ir_hist.append((t, self.ir.value))   # sim_delay ago (a fake camera delay)
+                    self.ir_hist = [h for h in self.ir_hist if h[0] > t - 1.0]
+                    past = [v for tt, v in self.ir_hist if tt <= t - self.sim_delay]
+                    if past and past[-1] == 0:
+                        frame = (frame * 0.3).astype(frame.dtype)
             else:
                 if self.file_fps > 0:              # video file: play at its own frame rate, loop at the end
                     next_t += 1.0 / self.file_fps
@@ -127,7 +136,8 @@ class CameraWorker:
         self.close_camera()
         index = int(index)
         if index < 0:
-            self.grab = _Grabber(None, SyntheticEye(int(width or 640), int(height or 480)), float(fps or 60))
+            self.grab = _Grabber(None, SyntheticEye(int(width or 640), int(height or 480)), float(fps or 60),
+                                 ir=self.shared.get("ir"))
             self.info = {"index": index, "name": "simulated eye", "width": int(width or 640),
                          "height": int(height or 480), "fps_set": float(fps or 60)}
         else:
@@ -211,7 +221,7 @@ class CameraWorker:
         self.rec_frames = 0
         self.writer = None                       # created at the first frame (needs the frame size)
         self.csv = open(base + "_pupil.csv", "w", encoding="utf-8", buffering=1 << 16)
-        self.csv.write("frame,t,cam_ms,cx,cy,diameter,major,minor,angle,area,confidence,valid,ttl,event,ir\n")
+        self.csv.write("frame,t,cam_ms,cx,cy,diameter,major,minor,angle,area,confidence,valid,ttl,event,ir,lum\n")
         self.rec_t0 = time.perf_counter()
         self.send("recording", {"on": True, "base": base})
 
@@ -268,10 +278,11 @@ class CameraWorker:
                 self.writer = cv2.VideoWriter(self.rec_base + "_pupil.avi", cv2.VideoWriter_fourcc(*"MJPG"),
                                               fps, (w, h), True)
             self.writer.write(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR))
-            self.csv.write("%d,%.6f,%s,%s,%s,%s,%s,%s,%s,%s,%.3f,%d,%d,%d,%d\n" % (
+            lum = float(cv2.mean(gray)[0])
+            self.csv.write("%d,%.6f,%s,%s,%s,%s,%s,%s,%s,%s,%.3f,%d,%d,%d,%d,%.2f\n" % (
                 n, t, _f(cam_ms, 3), _f(res["cx"]), _f(res["cy"]), _f(res["diameter"]), _f(res["major"]),
                 _f(res["minor"]), _f(res["angle"], 1), _f(res["area"], 1), res["confidence"], int(res["valid"]),
-                ttl, ev, ir))
+                ttl, ev, ir, lum))
             self.rec_frames += 1
         self.fps_t.append(t)
         if len(self.fps_t) > 120:
