@@ -1,0 +1,75 @@
+# VisRig
+
+Rig controller for visual Neuropixels recordings. One desktop app runs the visual stimuli on the second monitor, sends the stimulus TTL to the Neuropixels OneBox, tracks the pupil live from the eye camera and switches the IR LED.
+
+- **Stimuli**: the PsychoPy experiments of the rig rebuilt on a dedicated OpenGL renderer: Baden battery, drifting gratings, SC battery (sweeps, sweep speeds, blinks, looms at each location of a table), receptive field mapping (sparse noise), spontaneous (grey) and a photodiode sync test. Pick one, edit its parameters in the **Stimuli** tab (presets can be saved), press Run.
+- **Timing**: the stimulus runs in its own high-priority process. Every frame is drawn, flipped on the vertical refresh (exclusive full screen, like PsychoPy) and time-stamped; durations are counted in frames. The TTL edge is sent right after the flip that shows the change. The photodiode patch (bottom-left, same place as before) goes white whenever the TTL is high, so the OneBox ADC gives the true screen time.
+- **Pupil**: dark-pupil detection (threshold, opening, convex hull, ellipse fit) live on every camera frame, no neural network. It shows diameter, centre, whether the eye is moving (and which way) and whether the pupil is dilating or constricting, with 30 s traces and the TTL underneath. Blinks and half-closed lids come out as "lost". The video and a per-frame CSV are recorded during each run, on the same PC clock as the stimulus.
+- **Calibration**: hold a ruler at the eye, record a short clip, scrub to a sharp frame, click two marks → pixels per mm. Pupil size is then shown and plotted in mm.
+- **Arduino**: TTL (G/H, same bytes as the PsychoPy experiments), IR LED (I/O), powers the photodiode.
+
+## Install
+
+Download from the [latest release](https://github.com/jerjely/VisRig/releases/latest):
+
+| Computer | File | How |
+|---|---|---|
+| Windows 10/11 (the rig PC) | `VisRig-<version>-Windows-setup.exe` | Run it. It installs for your user only, so no admin rights are needed. If SmartScreen warns you, click **More info → Run anyway**. |
+| Mac with an M-series chip | `VisRig-<version>-macOS-AppleSilicon.pkg` | Open it. If macOS blocks it: **System Settings → Privacy & Security → Open Anyway**. |
+| Mac with an Intel chip | `VisRig-<version>-macOS-Intel.pkg` | Same as above. |
+
+Upload [`arduino/visrig_ttl/visrig_ttl.ino`](arduino/visrig_ttl/visrig_ttl.ino) to the rig Arduino once, with the Arduino IDE. **Set the TTL and IR LED pin numbers at the top of the sketch first.** An old sketch that only knows G/H still gives the TTL, but the IR LED buttons need this one.
+
+## How a session runs
+
+1. **Rig setup** (once): choose the stimulus monitor, *fullscreen*, and **Open stimulus window**; the refresh rate is measured. Check the picture width (lit area, cm) and eye distance (15 cm), or **Import from PsychoPy Monitor Center** (e.g. `OKN_monitors`). Set *Between runs show* → *pd_white* to place the photodiode on its patch. Connect the Arduino and send a **TTL test pulse**; run **Sync test** once and record it to measure the TTL → light delay.
+2. **Experiment tab**: enter mouse and session, **Start camera**, **Draw ROI** around the eye (needed: the black background is darker than the pupil), check the ellipse sits on the pupil, switch the **IR LED** on.
+3. Pick a stimulus, check the duration, **Run stimulus**. Esc on the stimulus screen or **Stop** ends a run early (the TTL goes low and the run is marked aborted).
+4. Optional: **Tools → Pupil scale calibration** for pupil size in mm.
+
+## Degrees
+
+*Linear* (default) is exactly PsychoPy's `deg` units, so sizes, speeds and positions mean the same as in the old experiments (bar 5 deg at 40 deg/s, spots at azi/ele, photodiode at (−78, −42) deg). *Spherical* draws in true visual angle from the eye (per-pixel correction, Marshel et al. 2011): spots and looms are true circles, bars and gratings bend as a flat screen needs. The two monitors get the same picture (doubled output), so one monitor is described.
+
+## Files per run
+
+In *data folder / mouse / date_s<session>/*, named `<time>_<mouse>_s<session>_<stimulus>`:
+
+| File | Content |
+|---|---|
+| `_events.csv` | one row per stimulus presentation: type and parameters, flip time of the first and last frame, time the TTL edge was sent |
+| `_ttl.csv` | every TTL edge: level, PC time sent, flip time, frame - match these to the OneBox TTL edges to put everything on Neuropixels time |
+| `_frames.csv` | every frame: flip time, interval, TTL, photodiode, event, dropped |
+| `_run.json` | stimulus parameters, geometry, refresh, Arduino, summary (dropped frames, frame-time SD) |
+| `_pupil.avi`, `_pupil.csv` | eye video and per frame: PC time, centre, diameter, axes, confidence, TTL, event, IR LED |
+| `session_log.csv` | one line per run |
+
+All times are `time.perf_counter()` seconds (QueryPerformanceCounter on Windows), the same clock in every file.
+
+## Changes compared with the PsychoPy files
+
+- TTL edges follow the flip that shows the change (before: sent one frame before it).
+- Baden: the 4 s grey now comes after every repeat except the last (the old repeat counter went up twice per repeat, so the grey was skipped from repeat 3 on).
+- SC battery: the black blink's TTL and photodiode stay on only for the 0.5 s blink (before 2 s), and the offset looms send their TTL (the old code checked the other routine's circle, so they never did).
+- RFM: the photodiode patch follows the TTL by default (the old file had none; set *Photodiode patch → off* for the old behaviour). Pixel interpolation can be switched from *linear (as PsychoPy)* to *nearest* for sharp squares.
+- New: spontaneous (grey, TTL high for the whole period) and the sync test.
+
+## Install from source
+
+You need Python 3.10–3.13. Then:
+
+- **Windows**: double-click `install_windows.bat`, then `run_windows.bat`.
+- **Mac**: double-click `install_mac.command`, then `run_mac.command`.
+- **Any system**:
+  ```
+  python -m venv .venv
+  source .venv/bin/activate        # Windows: .venv\Scripts\activate
+  pip install -r requirements.txt
+  python vis_rig.py
+  ```
+
+Self-test without any hardware: `python vis_rig.py --selftest out.txt`. Camera index −1 is a simulated eye, and **Camera → Play a recorded eye video** runs an old recording through the tracker.
+
+## Releases
+
+Push a tag like `v1.0.0`; GitHub Actions builds, self-tests and publishes the Windows and Mac installers.

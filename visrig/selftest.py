@@ -1,0 +1,285 @@
+"""Self-test: runs every part of VisRig without hardware. Exit code 0 = all good.
+
+    VisRig --selftest out.txt              (the built app)
+    python vis_rig.py --selftest out.txt   (from source)
+
+Build machines usually have no real GPU / display: the OpenGL checks are then reported as skipped
+(note), everything else must pass.
+"""
+from __future__ import annotations
+
+import csv
+import math
+import multiprocessing as mp
+import os
+import platform
+import sys
+import tempfile
+import time
+import traceback
+
+import numpy as np
+
+from .version import __version__
+
+
+class Log:
+    def __init__(self, path):
+        self.path = path
+        self.fails, self.notes = [], []
+        self.f = open(path, "w", encoding="utf-8")
+
+    def w(self, s):
+        self.f.write(s + "\n")
+        self.f.flush()
+        try:
+            print(s, flush=True)
+        except Exception:
+            pass
+
+    def check(self, cond, msg):
+        self.w(("  ok    " if cond else "  FAIL  ") + msg)
+        if not cond:
+            self.fails.append(msg)
+
+    def note(self, msg):
+        self.w("  note  " + msg)
+        self.notes.append(msg)
+
+
+def _stimuli(log):
+    from . import stimuli
+    from .stimuli.base import END, Context
+    log.w("Stimuli")
+    c = Context(fps=60.0, width_px=1600, height_px=900, ppd=9.41)
+    expect = {"baden": 21000, "grating": 86401, "sc_battery": 35681, "spontaneous": 36001, "sync_test": 3600}
+    for name, n_exp in expect.items():
+        st = stimuli.get(name)
+        n = st.count_frames(st.clean({}), c)
+        log.check(n == n_exp, "%s: %d frames at 60 Hz (expected %d = PsychoPy timing)" % (name, n, n_exp))
+    # Baden: one repeat = 66.8 s, 18 events, TTL high exactly during events
+    b = stimuli.get("baden")
+    fr = list(b.frames(b.clean({"n_repeats": 1}), c))
+    log.check(len(fr) == 4008, "Baden one repeat = 66.8 s (%d frames)" % len(fr))
+    open_ev, ok = False, True
+    for f in fr:
+        if isinstance(f.event, dict):
+            open_ev = True
+        elif f.event == END:
+            open_ev = False
+        if f.ttl != open_ev or bool(f.pd) != open_ev:
+            ok = False
+    log.check(ok, "Baden: TTL and photodiode high exactly while a stimulus is on")
+    evs = [f.event["stimType"] for f in fr if isinstance(f.event, dict)]
+    log.check(evs.count("BAR") == 8 and evs.count("STEP") == 4 and evs.count("COLOR") == 4,
+              "Baden events: 4 steps, 2 chirps, 8 bars, 4 colours")
+    # bar geometry: travels screen diagonal + 20 deg at 40 deg/s, perpendicular to motion
+    bars = [f for f in fr if f.label == "bar 90 deg" and f.prims]
+    p0, p1 = bars[0].prims[0], bars[-1].prims[0]
+    log.check(abs(p0.y + 77.0) < 1e-6 and abs(p0.ori + 90) < 1e-9 and abs(p1.y - p0.y - 40 * 230 / 60) < 1e-6,
+              "Baden bar 90 deg: starts at -77 deg, moves up at 40 deg/s, horizontal")
+    # grating SF / TF as in grating.xlsx
+    g = stimuli.get("grating")
+    first = next(f for f in g.frames(g.clean({"n_reps": 1}), c) if isinstance(f.event, dict))
+    log.check(abs(first.event["spatialFreq"] - 1 / 0.6) < 1e-4 and abs(first.event["temporalFreq"] - 10) < 1e-4,
+              "Grating 0.3 deg: 1.667 c/deg, 10 Hz (same as grating.xlsx)")
+    # SC battery durations
+    s = stimuli.get("sc_battery")
+    fr = list(s.frames(s.clean({"n_reps": 1, "inner_reps": 1, "speeds": "50"}), c))
+    dur = {}
+    on = None
+    for i, f in enumerate(fr):
+        if isinstance(f.event, dict):
+            on = (i, f.event["stimType"])
+        elif f.event == END and on:
+            dur[on[1]] = (i - on[0]) / 60.0
+            on = None
+    log.check(abs(dur.get("SMALL_MOVE", 0) - 4.0) < 1e-9 and abs(dur.get("BLINK_BLACK", 0) - 0.5) < 1e-9 and
+              abs(dur.get("LOOM_WHITE_OFFSET", 0) - 2.0) < 1e-9 and abs(dur.get("SMALL_MOVE_SPEED", 0) - 2.0) < 1e-9,
+              "SC battery: sweep 4 s, blink 0.5 s, loom 2 s, 50 deg/s sweep 2 s, TTL only while on")
+    # RFM from a temporary stack
+    d = tempfile.mkdtemp(prefix="visrig_st_")
+    path = os.path.join(d, "frames.npy")
+    np.save(path, np.random.default_rng(0).choice([-1.0, 0.0, 1.0], size=(10, 9, 16)).astype(np.float32))
+    r = stimuli.get("rfm")
+    p = r.clean({"frames_path": path, "n_repeats": 2})
+    fr = list(r.frames(p, c))
+    log.check(len(fr) == r.count_frames(p, c) == 121 and fr[0].ttl and not fr[6].ttl and fr[12].ttl,
+              "RFM: 6 refreshes per frame, TTL toggles with every stimulus frame")
+    return path
+
+
+def _render(log):
+    log.w("Shader")
+    from .geometry import Geometry
+    from .render import offscreen, reference_image
+    from .stimuli.base import Frame, Prim
+    img = np.random.default_rng(1).choice([-1.0, 0.0, 1.0], size=(9, 16)).astype(np.float32)
+    frames = [Frame((Prim("rect", 10, 5, 5, 154, -90, (1, 1, 1)),), True, True),
+              Frame((Prim("ellipse", 0, -5, 50, 50, 0, (-1, -1, -1)),), False, False),
+              Frame((Prim("grating", 0, 0, 300, 200, 30, (1, 1, 1), sf=0.25, phase=0.3),), True, True),
+              Frame((Prim("image", 0, 0, 400, 225, 0, (1, 1, 1), space="pix", tex="a", tex_index=1, image=img,
+                          smooth=False),), True, None)]
+    for mode in ("linear", "spherical"):
+        g = Geometry(mode=mode, eye_x_cm=2.0 if mode == "spherical" else 0.0)
+        try:
+            out, name = offscreen(frames, g, (400, 225))
+        except Exception as e:
+            log.note("no OpenGL 3.3 here (%s) - shader check skipped" % str(e).splitlines()[0][:120])
+            return
+        worst = max(float((np.abs(o.astype(int) - reference_image(f, g, (400, 225)).astype(int)).max(axis=2) > 2)
+                          .mean()) for o, f in zip(out, frames))
+        log.check(worst < 1e-3, "shader = numpy reference, %s degrees (%s, mismatch %.5f)" % (mode, name, worst))
+
+
+def _pupil(log):
+    log.w("Pupil tracking")
+    from .pupil.detector import Kinematics, PupilDetector, SyntheticEye
+    eye, det, kin = SyntheticEye(seed=3), PupilDetector(), Kinematics()
+    errs, lost, blinks_ok, nb = [], 0, 0, 0
+    t0 = time.perf_counter()
+    for i in range(900):
+        f = eye.frame()
+        r = det.process(f)
+        kin.update(i / 60, r)
+        if eye.truth["blink"]:
+            nb += 1
+            blinks_ok += not r["valid"]
+            continue
+        if r["valid"]:
+            errs.append(math.hypot(r["cx"] - eye.truth["cx"], r["cy"] - eye.truth["cy"]))
+        else:
+            lost += 1
+    ms = (time.perf_counter() - t0) / 900 * 1000
+    log.check(lost == 0 and np.percentile(errs, 99) < 1.0, "synthetic eye: centre error 99%% < 1 px, %d lost (%.1f ms/frame)"
+              % (lost, ms))
+    log.check(blinks_ok == nb, "blinks reported as lost (%d/%d)" % (blinks_ok, nb))
+    k = Kinematics()
+    out = None
+    for i in range(40):
+        out = k.update(i / 30, {"valid": True, "cx": 100 + 3 * i, "cy": 100, "diameter": 30 + 0.2 * i,
+                                "confidence": 0.9})
+    log.check(out["moving"] == "right" and out["size"] == "dilating",
+              "kinematics: eye moving right, pupil dilating (%s, %s)" % (out["moving"], out["size"]))
+
+
+def _processes(log, frames_path):
+    """Stimulus process in a hidden test window (needs a display) and the camera process."""
+    log.w("Processes")
+    from .geometry import Geometry
+    from .pupil.camera_process import camera_main
+    from .stim_process import stim_main
+    ctx = mp.get_context("spawn")
+    shared = {"ttl": ctx.Value("b", 0, lock=False), "event": ctx.Value("i", -1, lock=False),
+              "running": ctx.Value("b", 0, lock=False), "ir": ctx.Value("b", 0, lock=False)}
+    d = tempfile.mkdtemp(prefix="visrig_run_")
+    # camera
+    cq, oq = ctx.Queue(), ctx.Queue()
+    cam = ctx.Process(target=camera_main, args=(cq, oq, shared), daemon=True)
+    cam.start()
+    cq.put(("open", -1, 320, 240, 60))
+    cq.put(("rec_start", os.path.join(d, "cam")))
+    t0, nfr = time.time(), 0
+    while time.time() - t0 < 2.5:
+        try:
+            m = oq.get(timeout=0.5)
+        except Exception:
+            continue
+        nfr += m[0] == "frame"
+    cq.put(("rec_stop",))
+    time.sleep(0.4)
+    cq.put(("quit",))
+    while cam.is_alive() and time.time() - t0 < 8:
+        try:
+            oq.get(timeout=0.1)
+        except Exception:
+            pass
+    rows = sum(1 for _ in open(os.path.join(d, "cam_pupil.csv"))) - 1 if os.path.exists(
+        os.path.join(d, "cam_pupil.csv")) else 0
+    log.check(nfr > 20 and rows > 60, "camera process: simulated eye, %d previews, %d recorded frames" % (nfr, rows))
+    # stimulus
+    sq, mq = ctx.Queue(), ctx.Queue()
+    sp = ctx.Process(target=stim_main, args=(sq, mq, shared), daemon=True)
+    sp.start()
+
+    def wait(kind, timeout=60):
+        t = time.time()
+        while time.time() - t < timeout:
+            try:
+                m = mq.get(timeout=1)
+            except Exception:
+                continue
+            if m[0] == kind:
+                return m[1]
+            if m[0] == "error":
+                return {"error": m[1]}
+        return {"error": "timeout waiting for %s" % kind}
+    wait("hello")
+    sq.put(("serial_open", "loop://"))
+    s = wait("serial")
+    log.check(bool(s.get("ok")), "serial commands to a loopback port")
+    sq.put(("open_window", 0, "window", Geometry().to_dict(), 60.0))
+    w = wait("window", 30)
+    if not w.get("open"):
+        log.note("stimulus window could not open here (%s) - run test skipped" % str(w.get("error", "")).splitlines()[0][:150])
+    else:
+        log.w("  info  window: %s" % w.get("renderer"))
+        for name, par in (("baden", {"n_repeats": 1, "inner_reps": 1}), ("rfm", {"frames_path": frames_path})):
+            base = os.path.join(d, name)
+            sq.put(("run", name, par, base, {"mouse": "selftest"}))
+            r = wait("run_done", 300)
+            ok = r.get("ok") and not r.get("aborted") and r.get("frames") == r.get("frames_planned")
+            ev = list(csv.DictReader(open(base + "_events.csv"))) if ok else []
+            ttl = list(csv.DictReader(open(base + "_ttl.csv"))) if ok else []
+            log.check(bool(ok) and len(ttl) == r.get("ttl_edges"),
+                      "%s run: %s frames, %d events, %d TTL edges logged" % (name, r.get("frames"), len(ev), len(ttl)))
+    sq.put(("quit",))
+    t = time.time()
+    while sp.is_alive() and time.time() - t < 8:
+        try:
+            mq.get(timeout=0.1)
+        except Exception:
+            pass
+    if sp.is_alive():
+        sp.terminate()
+
+
+def _gui(log):
+    log.w("GUI")
+    try:
+        from PySide6 import QtWidgets
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+        from .gui import theme
+        from .gui.widgets import ParamForm, PupilView, Traces
+        from . import stimuli
+        theme.apply_theme(app)
+        f = ParamForm()
+        for s in stimuli.ALL:
+            f.build(s.params, s.defaults())
+            vals = s.clean(f.values())
+        v = PupilView()
+        t = Traces()
+        t.add([(i / 30, 100.0, 100.0, 30.0, 1, i % 2) for i in range(60)])
+        t.refresh()
+        log.check(True, "widgets build (parameter forms for all %d stimuli, pupil view, traces)" % len(stimuli.ALL))
+        del v, vals
+    except Exception as e:
+        log.check(False, "GUI widgets: %s" % e)
+
+
+def run_selftest(out_path):
+    log = Log(out_path)
+    log.w("VisRig self-test, version %s" % __version__)
+    log.w("Python %s, %s %s" % (platform.python_version(), platform.system(), platform.machine()))
+    try:
+        path = _stimuli(log)
+        _render(log)
+        _pupil(log)
+        _gui(log)
+        _processes(log, path)
+    except Exception:
+        log.check(False, "crashed:\n" + traceback.format_exc())
+    log.w("")
+    log.w("SELF-TEST %s: %d failed, %d notes" % ("PASSED" if not log.fails else "FAILED", len(log.fails), len(log.notes)))
+    log.f.close()
+    return 1 if log.fails else 0

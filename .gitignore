@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Build output
+build/
+dist/
+*.spec.bak
+*.deb
+*.pkg
+*.exe
+*.dmg
+pkgroot/
+
+# Data - never commit recordings or results
+data/
+recordings/
+results/
+videos/
+*.mp4
+*.avi
+*.h264
+*.mov
+*.h5
+*.pickle
+*_events.csv
+*_frames.csv
+*_pupil.csv
+*_run.json
+selftest*.txt
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

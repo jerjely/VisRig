@@ -1,0 +1,2 @@
+stimID,azi,ele,stimColor,moveSpeedDegPerSec,moveTravelWidthDeg,smallMoveDiameterDeg,largeMoveDiameterDeg,blinkDiameterDeg,blinkDurSec,growStartDiameterDeg,growEndDiameterDeg,growDurSec,notes
+loc01,0,-5,black,25,100,5,50,50,0.5,2,50,1,example row (same as the PsychoPy file)
