@@ -346,6 +346,10 @@ class SyncTesterDialog(QtWidgets.QDialog):
         th.addWidget(button("Set", slot=self._send_thr))
         th.addWidget(button("Auto from the trace", slot=self._auto_thr,
                             tip="flash the patch first (Rig setup → Place photodiode patch…, Flash on)"))
+        self.cb_auto = QtWidgets.QCheckBox("keep automatic")
+        self.cb_auto.setChecked(True)
+        self.cb_auto.setToolTip("set the thresholds from the trace by itself as soon as dark and bright levels are seen")
+        th.addWidget(self.cb_auto)
         th.addSpacing(16)
         th.addWidget(QtWidgets.QLabel("Flicker hold"))
         self.sp_hold = QtWidgets.QDoubleSpinBox()
@@ -454,6 +458,24 @@ class SyncTesterDialog(QtWidgets.QDialog):
         self.l_lo.setValue(self.sp_lo.value())
         self.l_hi.setValue(self.sp_hi.value())
 
+    def _auto_quiet(self):
+        """Automatic thresholds: update when the trace shows clear dark and bright levels and the current
+        thresholds don't sit between them."""
+        if not self.cb_auto.isChecked() or len(self.analog) < 500:
+            return
+        a = np.array(self.analog)
+        r = st.suggest_thresholds(a[a[:, 0] > a[-1, 0] - 15, 1])
+        if r is None or r[1] - r[0] < 3:
+            return
+        lo, hi = self.sp_lo.value(), self.sp_hi.value()
+        v = a[a[:, 0] > a[-1, 0] - 15, 1]
+        dark, bright = np.percentile(v, 2), np.percentile(v, 98)
+        if not (dark < lo < hi < bright):
+            self.sp_lo.setValue(r[0])
+            self.sp_hi.setValue(r[1])
+            self._send_thr()
+            self.lbl_st.setText(self.lbl_st.text().split("  ·")[0] + "  ·  thresholds set automatically: %d / %d" % r)
+
     def _auto_thr(self):
         r = st.suggest_thresholds([v for _, v in self.analog])
         if r is None:
@@ -488,9 +510,10 @@ class SyncTesterDialog(QtWidgets.QDialog):
             self.lbl_live.setText("signal: no analog samples arriving - is the tester sketch uploaded (Tools → Arduino "
                                   "firmware → Sync tester)?")
         if self.analog:
+            self._auto_quiet()
             a = np.array(self.analog)
             t_end = a[-1, 0]
-            last = a[a[:, 0] > t_end - 2.0, 1]
+            last = a[a[:, 0] > t_end - 10.0, 1]
             vref = 1.1 if self.c_range.currentIndex() == 1 else 5.0
             sw = float(last.max() - last.min())
             if sw < 4:
@@ -499,7 +522,7 @@ class SyncTesterDialog(QtWidgets.QDialog):
                 hint = "small swing - try the 1.1 V input range"
             else:
                 hint = "OK - press Auto from the trace"
-            self.lbl_live.setText("signal now %d (%.0f mV) · last 2 s: min %d, max %d, swing %d steps (%.0f mV)  →  %s" % (
+            self.lbl_live.setText("signal now %d (%.0f mV) · last 10 s: min %d, max %d, swing %d steps (%.0f mV)  →  %s" % (
                 a[-1, 1], a[-1, 1] * vref / 1023 * 1000, last.min(), last.max(), sw, sw * vref / 1023 * 1000, hint))
             m = a[:, 0] > t_end - 10
             self.c_a.setData(a[m, 0] - t_end, a[m, 1])
