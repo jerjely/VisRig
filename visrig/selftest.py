@@ -181,6 +181,49 @@ def _render(log):
         log.check(worst < 1e-3, "shader = numpy reference, %s degrees (%s, mismatch %.5f)" % (mode, name, worst))
 
 
+def _speck_lock_case(PupilDetector):
+    """Eye open (pupil) -> eye 'closed' with only a small, round, confident speck in the fur at the
+    top of the box -> eye opens again: pupil back, speck gone, a weak crescent-shaped shadow next to
+    where the speck was. Returns (frames until the pupil is found again, found frames after opening)."""
+    import cv2
+    import numpy as np
+    W, H = 320, 240
+    det = PupilDetector(roi=(40, 20, 240, 200))
+    yy, xx = np.mgrid[0:H, 0:W]
+
+    def eye():
+        img = np.full((H, W), 120, np.uint8)
+        cv2.circle(img, (160, 140), 70, 95, -1)            # iris
+        cv2.circle(img, (160, 140), 22, 15, -1)            # pupil, 44 px
+        return img
+
+    def closed():
+        img = np.full((H, W), 120, np.uint8)
+        cv2.circle(img, (90, 40), 8, 15, -1)               # round dark speck in the fur, far from the pupil
+        return img
+
+    def opened():
+        img = eye()
+        cv2.ellipse(img, (90, 46), (14, 14), 0, 180, 360, 15, -1)   # half-disc shadow where the speck was:
+        return img                                                    # dark, but not round enough (conf ~0.5)
+    rng = np.random.default_rng(0)
+
+    def noisy(img):
+        return np.clip(img.astype(int) + rng.integers(-3, 4, img.shape), 0, 255).astype(np.uint8)
+    for _ in range(5):
+        det.process(noisy(eye()))
+    for _ in range(5):
+        det.process(noisy(closed()))
+    first, found = None, 0
+    for k in range(20):
+        r = det.process(noisy(opened()))
+        ok = r["valid"] and abs(r["cx"] - 160) < 3 and abs(r["cy"] - 140) < 3
+        found += ok
+        if ok and first is None:
+            first = k
+    return first, found
+
+
 def _pupil(log):
     log.w("Pupil tracking")
     from .pupil.detector import Kinematics, PupilDetector, SyntheticEye
@@ -210,6 +253,10 @@ def _pupil(log):
                                 "confidence": 0.9})
     log.check(out["moving"] == "right" and out["size"] == "dilating",
               "kinematics: eye moving right, pupil dilating (%s, %s)" % (out["moving"], out["size"]))
+    first, n = _speck_lock_case(PupilDetector)
+    log.check(first is not None and first <= 3 and n >= 15,
+              "no lock-on: a speck accepted while the eye was closed does not hide the pupil afterwards "
+              "(found again after %s frames, %d/20)" % (first, n))
 
 
 def _processes(log, frames_path):

@@ -7,8 +7,8 @@ Under IR light the pupil is the darkest round blob in the eye image. Per frame:
    (darkest 0.2 % of the ROI + an offset);
 3. an opening removes specks and cuts thin bridges to the dark iris edge or lashes (the corneal
    reflection, a bright spot inside or on the edge of the pupil, is bridged by the convex hull);
-4. among the dark blobs pick the one that is round, solid, of plausible size and close to the last
-   pupil position; fit an ellipse to its convex hull (the hull ignores the notch an eyelid or the
+4. among the dark blobs that pass the confidence limit pick the one that is round, solid, of plausible
+   size and close to the last pupil position; fit an ellipse to its convex hull (the hull ignores the notch an eyelid or the
    reflection leaves on the edge).
 
 Output per frame: centre (x, y), diameter (geometric mean of the ellipse axes, px), axes, angle,
@@ -99,6 +99,8 @@ class PupilDetector:
     def _pick(self, mask, x0, y0, roi_min):
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         best, best_score = None, 0.0
+        best_rejected = 0.0          # highest confidence of a blob that failed min_confidence (reported for lost frames)
+        min_conf = float(self.p["min_confidence"])
         dmin = float(self.p["min_diam"])
         dmax = float(self.p["max_diam_frac"]) * roi_min
         for cnt in cnts:
@@ -123,20 +125,24 @@ class PupilDetector:
                 continue
             ell_area = math.pi * a1 * a2 / 4
             fill = min(area / ell_area, ell_area / area) if ell_area > 0 else 0
-            score = circ * solidity * fill * math.sqrt(area)
+            conf = circ * solidity * fill
+            if conf < min_conf:      # only confident blobs compete: a weak blob near a wrong old position
+                best_rejected = max(best_rejected, conf)    # must not win and keep self.prev stuck there
+                continue
+            score = conf * math.sqrt(area)
             if self.prev is not None:
                 px, py, pd = self.prev
                 dist = math.hypot(cx + x0 - px, cy + y0 - py)
                 score /= 1.0 + dist / max(pd, 1.0)
             if score > best_score:
                 best_score = score
-                best = (cx + x0, cy + y0, a1, a2, ang, area, circ * solidity * fill)
+                best = (cx + x0, cy + y0, a1, a2, ang, area, conf)
         if best is None:
             return {"valid": False, "cx": math.nan, "cy": math.nan, "diameter": math.nan, "major": math.nan,
-                    "minor": math.nan, "angle": math.nan, "area": math.nan, "confidence": 0.0,
+                    "minor": math.nan, "angle": math.nan, "area": math.nan, "confidence": float(best_rejected),
                     "ax1": math.nan, "ax2": math.nan}
         cx, cy, a1, a2, ang, area, conf = best
-        if conf < float(self.p["min_confidence"]):
+        if conf < min_conf:          # safety net (cannot happen any more: weak blobs are skipped above)
             return {"valid": False, "cx": math.nan, "cy": math.nan, "diameter": math.nan, "major": math.nan, "minor": math.nan,
                     "angle": math.nan, "area": math.nan, "confidence": float(conf), "ax1": math.nan,
                     "ax2": math.nan}
