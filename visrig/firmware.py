@@ -79,10 +79,12 @@ TESTER_TEMPLATE = r"""// VisRig sync tester: a second Arduino standing in for th
 //
 // Streams lines at {baud} baud (times in microseconds from micros()):
 //   T,<us>,<level>    TTL edge (interrupt)
-//   P,<us>,<level>    photodiode crossed the threshold (1 = above the high level, 0 = below the low level)
-//   A,<us>,<value>    analog sample (0-1023), every RATE us while streaming is on
-// Commands: "L<lo>,<hi>\n" thresholds, "R<us>\n" analog rate (0 = off),
-//           "V1\n" 1.1 V input range (weak photodiode signals), "V5\n" 5 V range, "?" -> "VISRIG-TESTER 2"
+//   P,<us>,<level>    light change: 1 = first sample above the high threshold;
+//                     0 = last sample above the low threshold, once it has stayed below for HOLD us
+//                     (LCD backlights flicker with PWM - the hold bridges the dark gaps of the flicker)
+//   A,<us>,<value>    peak photodiode value (0-1023) since the previous A line, every RATE us
+// Commands: "L<lo>,<hi>\n" thresholds, "R<us>\n" analog rate (0 = off), "H<us>\n" hold,
+//           "V1\n" 1.1 V input range, "V5\n" 5 V range, "?" -> "VISRIG-TESTER 3"
 
 const int TTL_IN = {ttl_in};          // must be an interrupt pin (2 or 3 on Uno / Nano)
 const int PD_PIN = {pd_pin};
@@ -92,9 +94,12 @@ volatile uint8_t edgeL[64];
 volatile uint8_t head = 0, tail = 0;
 
 int lo = 300, hi = 700;
-uint8_t pdState = 2;                  // unknown
-unsigned long rateUs = 2000;
+uint8_t pdState = 2;                  // 0 dark, 1 bright, 2 unknown
+unsigned long holdUs = 8000;
+unsigned long lastAbove = 0;
+unsigned long rateUs = 1000;
 unsigned long lastA = 0;
+int peak = 0;
 char buf[24];
 uint8_t bl = 0;
 
@@ -123,6 +128,8 @@ void command() {{
     if (c) {{ lo = atoi(buf + 1); hi = atoi(c + 1); pdState = 2; }}
   }} else if (buf[0] == 'R') {{
     rateUs = strtoul(buf + 1, 0, 10);
+  }} else if (buf[0] == 'H') {{
+    holdUs = strtoul(buf + 1, 0, 10);
   }} else if (buf[0] == 'V') {{
     analogReference(buf[1] == '1' ? INTERNAL : DEFAULT);
     for (int i = 0; i < 8; i++) analogRead(PD_PIN);   // let the reference settle
@@ -135,12 +142,22 @@ void command() {{
 void loop() {{
   int v = analogRead(PD_PIN);
   unsigned long t = micros();
-  if (v >= hi && pdState != 1) {{
-    pdState = 1;
-    Serial.print("P,"); Serial.print(t); Serial.println(",1");
-  }} else if (v <= lo && pdState != 0) {{
-    pdState = 0;
-    Serial.print("P,"); Serial.print(t); Serial.println(",0");
+  if (v > peak) peak = v;
+  if (pdState != 1) {{
+    if (v >= hi) {{
+      pdState = 1;
+      lastAbove = t;
+      Serial.print("P,"); Serial.print(t); Serial.println(",1");
+    }} else if (pdState == 2 && v <= lo) {{
+      pdState = 0;
+    }}
+  }} else {{
+    if (v > lo) {{
+      lastAbove = t;
+    }} else if (t - lastAbove > holdUs) {{
+      pdState = 0;
+      Serial.print("P,"); Serial.print(lastAbove); Serial.println(",0");
+    }}
   }}
   while (tail != head) {{
     noInterrupts();
@@ -152,11 +169,12 @@ void loop() {{
   }}
   if (rateUs && t - lastA >= rateUs) {{
     lastA = t;
-    Serial.print("A,"); Serial.print(t); Serial.print(","); Serial.println(v);
+    Serial.print("A,"); Serial.print(t); Serial.print(","); Serial.println(peak);
+    peak = 0;
   }}
   while (Serial.available() > 0) {{
     char c = Serial.read();
-    if (c == '?') {{ Serial.println("VISRIG-TESTER 2"); continue; }}
+    if (c == '?') {{ Serial.println("VISRIG-TESTER 3"); continue; }}
     if (c == '\n' || c == '\r') {{ if (bl) command(); continue; }}
     if (bl < sizeof(buf) - 1) buf[bl++] = c;
   }}

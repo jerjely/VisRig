@@ -347,6 +347,17 @@ class SyncTesterDialog(QtWidgets.QDialog):
         th.addWidget(button("Auto from the trace", slot=self._auto_thr,
                             tip="flash the patch first (Rig setup → Place photodiode patch…, Flash on)"))
         th.addSpacing(16)
+        th.addWidget(QtWidgets.QLabel("Flicker hold"))
+        self.sp_hold = QtWidgets.QDoubleSpinBox()
+        self.sp_hold.setRange(0, 100)
+        self.sp_hold.setDecimals(1)
+        self.sp_hold.setValue(8.0)
+        self.sp_hold.setSuffix(" ms")
+        self.sp_hold.setToolTip("LCD backlights flicker (PWM): the light only counts as off after staying dark this long.\n"
+                                "Must be longer than one backlight flicker period; shorter than the shortest dark phase.")
+        self.sp_hold.valueChanged.connect(self._send_hold)
+        th.addWidget(self.sp_hold)
+        th.addSpacing(16)
         th.addWidget(QtWidgets.QLabel("Input range"))
         self.c_range = QtWidgets.QComboBox()
         self.c_range.addItems(["0 – 5 V", "0 – 1.1 V (weak signals)"])
@@ -417,6 +428,7 @@ class SyncTesterDialog(QtWidgets.QDialog):
         self.b_con.setText("Disconnect")
         QtCore.QTimer.singleShot(2600, self._send_thr)
         QtCore.QTimer.singleShot(2700, self._send_range)
+        QtCore.QTimer.singleShot(2800, self._send_hold)
 
     def _disconnect(self):
         if self.reader is not None:
@@ -426,6 +438,10 @@ class SyncTesterDialog(QtWidgets.QDialog):
         self.reader = self.thread = None
         self.b_con.setText("Connect")
         self.lbl_st.setText("not connected")
+
+    def _send_hold(self, *a):
+        if self.reader is not None:
+            self.reader.send("H%d\nR1000\n" % int(self.sp_hold.value() * 1000))
 
     def _send_range(self, *a):
         if self.reader is not None:
@@ -451,7 +467,10 @@ class SyncTesterDialog(QtWidgets.QDialog):
     def _lines(self, lines):
         for ln in lines:
             if ln.startswith("VISRIG-TESTER") or ln.startswith("RANGE"):
-                self.lbl_st.setText("connected - %s" % ln.strip())
+                txt = ln.strip()
+                if txt.startswith("VISRIG-TESTER") and txt.split()[-1] in ("1", "2"):
+                    txt += "  ⚠ old tester sketch - upload the new one (Tools → Arduino firmware)"
+                self.lbl_st.setText("connected - %s" % txt)
                 continue
             r = st.parse_line(ln, self.unwrap)
             if r is None:
