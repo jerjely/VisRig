@@ -345,9 +345,19 @@ class SyncTesterDialog(QtWidgets.QDialog):
         th.addWidget(self.sp_hi)
         th.addWidget(button("Set", slot=self._send_thr))
         th.addWidget(button("Auto from the trace", slot=self._auto_thr,
-                            tip="flash the patch a few times first (Rig setup → Between runs show: pd_white / grey)"))
+                            tip="flash the patch first (Rig setup → Place photodiode patch…, Flash on)"))
+        th.addSpacing(16)
+        th.addWidget(QtWidgets.QLabel("Input range"))
+        self.c_range = QtWidgets.QComboBox()
+        self.c_range.addItems(["0 – 5 V", "0 – 1.1 V (weak signals)"])
+        self.c_range.setToolTip("a photodiode made for the OneBox often swings only a few tens of mV: use 1.1 V")
+        self.c_range.currentIndexChanged.connect(self._send_range)
+        th.addWidget(self.c_range)
         th.addStretch(1)
         lay.addLayout(th)
+        self.lbl_live = QtWidgets.QLabel("signal: –")
+        self.lbl_live.setStyleSheet("font-weight:600")
+        lay.addWidget(self.lbl_live)
         import pyqtgraph as pg
         self.pw = pg.PlotWidget()
         self.pw.setBackground("w")
@@ -406,6 +416,7 @@ class SyncTesterDialog(QtWidgets.QDialog):
         self.thread.start()
         self.b_con.setText("Disconnect")
         QtCore.QTimer.singleShot(2600, self._send_thr)
+        QtCore.QTimer.singleShot(2700, self._send_range)
 
     def _disconnect(self):
         if self.reader is not None:
@@ -415,6 +426,11 @@ class SyncTesterDialog(QtWidgets.QDialog):
         self.reader = self.thread = None
         self.b_con.setText("Connect")
         self.lbl_st.setText("not connected")
+
+    def _send_range(self, *a):
+        if self.reader is not None:
+            self.reader.send("V1\n" if self.c_range.currentIndex() == 1 else "V5\n")
+        self.analog.clear()
 
     def _send_thr(self):
         if self.reader is not None:
@@ -434,7 +450,7 @@ class SyncTesterDialog(QtWidgets.QDialog):
 
     def _lines(self, lines):
         for ln in lines:
-            if ln.startswith("VISRIG-TESTER"):
+            if ln.startswith("VISRIG-TESTER") or ln.startswith("RANGE"):
                 self.lbl_st.setText("connected - %s" % ln.strip())
                 continue
             r = st.parse_line(ln, self.unwrap)
@@ -449,9 +465,23 @@ class SyncTesterDialog(QtWidgets.QDialog):
                 self.analog.append((t, v))
 
     def _refresh(self):
+        if not self.analog and self.reader is not None:
+            self.lbl_live.setText("signal: no analog samples arriving - is the tester sketch uploaded (Tools → Arduino "
+                                  "firmware → Sync tester)?")
         if self.analog:
             a = np.array(self.analog)
             t_end = a[-1, 0]
+            last = a[a[:, 0] > t_end - 2.0, 1]
+            vref = 1.1 if self.c_range.currentIndex() == 1 else 5.0
+            sw = float(last.max() - last.min())
+            if sw < 4:
+                hint = "flat - the photodiode signal is not reaching A0, or the patch is not flashing under the sensor"
+            elif sw < 40 and self.c_range.currentIndex() == 0:
+                hint = "small swing - try the 1.1 V input range"
+            else:
+                hint = "OK - press Auto from the trace"
+            self.lbl_live.setText("signal now %d (%.0f mV) · last 2 s: min %d, max %d, swing %d steps (%.0f mV)  →  %s" % (
+                a[-1, 1], a[-1, 1] * vref / 1023 * 1000, last.min(), last.max(), sw, sw * vref / 1023 * 1000, hint))
             m = a[:, 0] > t_end - 10
             self.c_a.setData(a[m, 0] - t_end, a[m, 1])
             tt = [(t, v) for t, v in self.ttl if t > t_end - 10]

@@ -9,7 +9,8 @@
 //   T,<us>,<level>    TTL edge (interrupt)
 //   P,<us>,<level>    photodiode crossed the threshold (1 = above the high level, 0 = below the low level)
 //   A,<us>,<value>    analog sample (0-1023), every RATE us while streaming is on
-// Commands: "L<lo>,<hi>\n" thresholds, "R<us>\n" analog rate (0 = off), "?" -> "VISRIG-TESTER 1"
+// Commands: "L<lo>,<hi>\n" thresholds, "R<us>\n" analog rate (0 = off),
+//           "V1\n" 1.1 V input range (weak photodiode signals), "V5\n" 5 V range, "?" -> "VISRIG-TESTER 2"
 
 const int TTL_IN = 2;          // must be an interrupt pin (2 or 3 on Uno / Nano)
 const int PD_PIN = A0;
@@ -50,6 +51,11 @@ void command() {
     if (c) { lo = atoi(buf + 1); hi = atoi(c + 1); pdState = 2; }
   } else if (buf[0] == 'R') {
     rateUs = strtoul(buf + 1, 0, 10);
+  } else if (buf[0] == 'V') {
+    analogReference(buf[1] == '1' ? INTERNAL : DEFAULT);
+    for (int i = 0; i < 8; i++) analogRead(PD_PIN);   // let the reference settle
+    pdState = 2;
+    Serial.println(buf[1] == '1' ? "RANGE 1.1V" : "RANGE 5V");
   }
   bl = 0;
 }
@@ -78,7 +84,7 @@ void loop() {
   }
   while (Serial.available() > 0) {
     char c = Serial.read();
-    if (c == '?') { Serial.println("VISRIG-TESTER 1"); continue; }
+    if (c == '?') { Serial.println("VISRIG-TESTER 2"); continue; }
     if (c == '\n' || c == '\r') { if (bl) command(); continue; }
     if (bl < sizeof(buf) - 1) buf[bl++] = c;
   }

@@ -152,7 +152,7 @@ def suggest_thresholds(values):
     if v.size < 10:
         return None
     lo, hi = np.percentile(v, 2), np.percentile(v, 98)
-    if hi - lo < 20:
+    if hi - lo < 4:
         return None
     return int(lo + 0.35 * (hi - lo)), int(lo + 0.65 * (hi - lo))
 
