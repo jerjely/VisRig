@@ -106,6 +106,21 @@ def _stimuli(log):
     fr = list(r.frames(p, c))
     log.check(len(fr) == r.count_frames(p, c) == 121 and fr[0].ttl and not fr[6].ttl and fr[12].ttl,
               "RFM: 6 refreshes per frame, TTL toggles with every stimulus frame")
+    import threading
+    from .stimuli.simple import to_u8
+    st = np.load(path)
+    same = all(np.array_equal(f.prims[0].image, to_u8(st[f.prims[0].tex_index % len(st)])) and
+               (f.prims[0].next_image is None or
+                np.array_equal(f.prims[0].next_image, to_u8(st[f.prims[0].next_index % len(st)])))
+               for f in fr if f.prims)
+    g = r.frames(r.clean({"frames_path": path, "n_repeats": 5}), c)     # longer than the read-ahead
+    next(g)
+    alive = any(t.name == "rfm-reader" for t in threading.enumerate())
+    g.close()
+    time.sleep(0.3)
+    gone = not any(t.name == "rfm-reader" and t.is_alive() for t in threading.enumerate())
+    log.check(same and alive and gone, "RFM frames read ahead from disk in a background thread: same images, "
+              "reader stops when the run stops")
     return path
 
 

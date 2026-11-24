@@ -460,7 +460,7 @@ class Engine:
         with open(out_base + "_run.json", "w", encoding="utf-8") as f:
             json.dump(info, f, indent=1, default=str)
         f_frames = open(out_base + "_frames.csv", "w", newline="", encoding="utf-8", buffering=1 << 16)
-        f_frames.write("frame,t_flip,interval_ms,ttl,pd,event,dropped\n")
+        f_frames.write("frame,t_flip,interval_ms,ttl,pd,event,dropped,prep_ms,draw_ms\n")
         f_ttl = open(out_base + "_ttl.csv", "w", newline="", encoding="utf-8")
         w_ttl = csv.writer(f_ttl)
         w_ttl.writerow(["edge", "level", "t_sent", "t_flip", "frame", "event"])
@@ -470,6 +470,7 @@ class Engine:
         ttl_level = False
         edge = 0
         dropped = 0
+        drop_why = {}
         frame_dt = 1.0 / self.fps
         prev_t = None
         intervals_sum = intervals_sq = 0.0
@@ -495,7 +496,9 @@ class Engine:
         gc.disable()
         try:
             i = -1
+            t_free = time.perf_counter()
             for i, fr in enumerate(stim.frames(p, c)):
+                t_got = time.perf_counter()        # prep_ms: making the frame (stimulus code, disk)
                 # commands from the GUI (stop, IR LED) between frames
                 try:
                     while True:
@@ -513,6 +516,7 @@ class Engine:
                     aborted = True
                     break
                 self.renderer.draw(fr)
+                t_drawn = time.perf_counter()      # draw_ms: drawing + texture uploads
                 t = self._flip()
                 t_sent = ""
                 if fr.ttl != ttl_level:
@@ -551,14 +555,19 @@ class Engine:
                     iv = t - prev_t
                     dr = 1 if iv > 1.5 * frame_dt else 0
                     dropped += dr
+                    if dr:                         # what took the time between the two flips
+                        pm, dm = t_got - t_free, t_drawn - t_got
+                        why = ("disk / stimulus code" if pm >= dm else "drawing / texture upload") \
+                            if pm + dm > 0.6 * frame_dt else "display / driver (swap)"
+                        drop_why[why] = drop_why.get(why, 0) + 1
                     intervals_sum += iv
                     intervals_sq += iv * iv
                     if iv > max_iv:
                         max_iv = iv
                 prev_t = t
-                f_frames.write("%d,%.6f,%.3f,%d,%s,%s,%d\n" % (
+                f_frames.write("%d,%.6f,%.3f,%d,%s,%s,%d,%.2f,%.2f\n" % (
                     i, t, iv * 1000.0, ttl_level, "" if fr.pd is None else int(bool(fr.pd)),
-                    cur["event"] if cur else "", dr))
+                    cur["event"] if cur else "", dr, (t_got - t_free) * 1000.0, (t_drawn - t_got) * 1000.0))
                 if fr.label:
                     label = fr.label
                 if t - last_msg > 0.25:
@@ -566,6 +575,7 @@ class Engine:
                     self.send("progress", {"frame": i + 1, "total": total, "label": label, "dropped": dropped,
                                            "elapsed": t - t_run0, "ttl": int(ttl_level),
                                            "event": cur["event"] if cur else -1})
+                t_free = time.perf_counter()
             # one grey frame after the last stimulus frame: its flip ends the last event
             from .stimuli.base import Frame as _F
             self.renderer.draw(_F((), False, False))
@@ -599,7 +609,7 @@ class Engine:
         mean_iv = intervals_sum / n_iv if n_frames > 1 else 0.0
         sd_iv = max(intervals_sq / n_iv - mean_iv ** 2, 0.0) ** 0.5 if n_frames > 1 else 0.0
         summary = {"ok": True, "aborted": aborted, "frames": n_frames, "frames_planned": total,
-                   "dropped": dropped, "mean_interval_ms": mean_iv * 1000, "sd_interval_ms": sd_iv * 1000,
+                   "dropped": dropped, "drop_causes": drop_why, "mean_interval_ms": mean_iv * 1000, "sd_interval_ms": sd_iv * 1000,
                    "max_interval_ms": max_iv * 1000, "events": len(events), "ttl_edges": edge,
                    "duration_s": (prev_t - t_run0) if (prev_t and t_run0) else 0.0, "base": out_base,
                    "ttl_sent": self.ard.ok, "ir_sync": ir_sync}

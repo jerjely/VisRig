@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import os
 
+import math
+import queue
+import threading
+import time
+
 import numpy as np
 
 from .base import END, Frame, Param, Prim, Stimulus, hold
@@ -69,31 +74,114 @@ class RFM(Stimulus):
         use_pd = str(p["pd_mode"]).startswith("follows")
         hold = p["hold_frames"]
         n_total = p["n_repeats"] * n_fr
+        del stack
+        # images are read from disk and converted to 8 bit in a background thread, ~2 s ahead, so a slow
+        # disk read never holds up a refresh (a 1000-frame stack is ~6 GB, too big for the file cache)
+        depth = max(4, min(n_total, int(math.ceil(2.0 * ctx.fps / max(hold, 1))) + 2))
+        rd = FrameReader(p["frames_path"], [k % n_fr for k in range(n_total)], depth)
+        rd.start()
+        try:
+            rd.wait_filled(30.0)
+            cur = rd.get()
+            for k_all in range(n_total):
+                rep, i = divmod(k_all, n_fr)
+                ttl = (i % 2) == 0
+                ev = {"stimType": "RFM_FRAME", "frame_index": i, "repeat": rep}
+                lab = "RFM frame %d/%d" % (i + 1, n_fr)
+                base = Prim("image", 0, 0, w, h, 0, (1.0, 1.0, 1.0), space="pix", tex="rfm", tex_index=k_all,
+                            image=cur, smooth=smooth)
+                nxt = None
+                for k in range(hold):
+                    prim = base
+                    # second refresh of the hold: upload the next image while this one is on screen
+                    if k == min(1, hold - 1) and k_all + 1 < n_total and hold > 1:
+                        nxt = rd.get()
+                        prim = Prim("image", 0, 0, w, h, 0, (1.0, 1.0, 1.0), space="pix", tex="rfm",
+                                    tex_index=k_all, image=cur, smooth=smooth, next_image=nxt,
+                                    next_index=k_all + 1)
+                    yield Frame((prim,), ttl, (ttl if use_pd else None), ev if k == 0 else None, lab)
+                cur = nxt if nxt is not None else (rd.get() if k_all + 1 < n_total else cur)
+            yield Frame((), False, False if use_pd else None, END, "end")
+        finally:
+            rd.stop()
 
-        def u8(j):
-            """frame j of the whole sequence as uint8 (8-bit is what reaches the screen anyway): 4x less data
-            to read and upload than float32"""
-            a = np.asarray(stack[j % n_fr], dtype=np.float32)
-            return np.round((np.clip(a, -1.0, 1.0) + 1.0) * 127.5).astype(np.uint8)
-        cur = u8(0)
-        for k_all in range(n_total):
-            rep, i = divmod(k_all, n_fr)
-            ttl = (i % 2) == 0
-            ev = {"stimType": "RFM_FRAME", "frame_index": i, "repeat": rep}
-            lab = "RFM frame %d/%d" % (i + 1, n_fr)
-            base = Prim("image", 0, 0, w, h, 0, (1.0, 1.0, 1.0), space="pix", tex="rfm", tex_index=k_all,
-                        image=cur, smooth=smooth)
-            nxt = None
-            for k in range(hold):
-                prim = base
-                # second refresh of the hold: read and upload the next image while this one is on screen
-                if k == min(1, hold - 1) and k_all + 1 < n_total and hold > 1:
-                    nxt = u8(k_all + 1)
-                    prim = Prim("image", 0, 0, w, h, 0, (1.0, 1.0, 1.0), space="pix", tex="rfm", tex_index=k_all,
-                                image=cur, smooth=smooth, next_image=nxt, next_index=k_all + 1)
-                yield Frame((prim,), ttl, (ttl if use_pd else None), ev if k == 0 else None, lab)
-            cur = nxt if nxt is not None else (u8(k_all + 1) if k_all + 1 < n_total else cur)
-        yield Frame((), False, False if use_pd else None, END, "end")
+
+def to_u8(a):
+    """-1..1 image -> uint8 (v + 1) * 127.5, rounded: exactly the 8-bit level the screen shows."""
+    t = np.clip(np.asarray(a, dtype=np.float32), -1.0, 1.0)
+    t += 1.0
+    t *= 127.5
+    np.rint(t, out=t)
+    return t.astype(np.uint8)
+
+
+class FrameReader(threading.Thread):
+    """Reads frames of a (n, h, w) .npy in the given order with plain file reads (no GIL held while
+    waiting for the disk), converts them to uint8 and keeps up to `depth` of them ready."""
+
+    def __init__(self, path, order, depth):
+        super().__init__(daemon=True, name="rfm-reader")
+        self.path, self.order, self.depth = path, list(order), int(depth)
+        self.q = queue.Queue(maxsize=self.depth)
+        self.err = None
+        self._stop = threading.Event()
+        self.late = 0                       # times the stimulus had to wait for the disk
+
+    def run(self):
+        try:
+            with open(self.path, "rb") as f:
+                ver = np.lib.format.read_magic(f)
+                rh = np.lib.format.read_array_header_1_0 if ver == (1, 0) else np.lib.format.read_array_header_2_0
+                shape, fortran, dtype = rh(f)
+                offset = f.tell()
+                if fortran or len(shape) != 3 or dtype.hasobject:
+                    mm = np.load(self.path, mmap_mode="r")
+                    src = lambda j: np.asarray(mm[j])                       # noqa: E731
+                else:
+                    h, w = int(shape[1]), int(shape[2])
+                    fb = h * w * dtype.itemsize
+                    buf = np.empty((h, w), dtype)
+
+                    def src(j):
+                        f.seek(offset + j * fb)
+                        if f.readinto(memoryview(buf).cast("B")) != fb:
+                            raise IOError("frame %d: file ended early" % j)
+                        return buf
+                for j in self.order:
+                    img = to_u8(src(j))
+                    while not self._stop.is_set():
+                        try:
+                            self.q.put(img, timeout=0.1)
+                            break
+                        except queue.Full:
+                            continue
+                    if self._stop.is_set():
+                        return
+        except Exception as e:                       # reported by get()
+            self.err = e
+            try:
+                self.q.put_nowait(None)
+            except queue.Full:
+                pass
+
+    def wait_filled(self, timeout):
+        t0 = time.monotonic()
+        want = min(self.depth, len(self.order))
+        while self.q.qsize() < want and self.err is None and self.is_alive() and time.monotonic() - t0 < timeout:
+            time.sleep(0.01)
+
+    def get(self):
+        try:
+            img = self.q.get_nowait()
+        except queue.Empty:
+            self.late += 1
+            img = self.q.get(timeout=30.0)
+        if img is None:
+            raise RuntimeError("reading the RFM frames failed: %s" % self.err)
+        return img
+
+    def stop(self):
+        self._stop.set()
 
 
 class Spontaneous(Stimulus):

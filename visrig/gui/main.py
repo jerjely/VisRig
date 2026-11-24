@@ -305,6 +305,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _detector_box(self):
         tb = QtWidgets.QTabWidget()
+        self.det_tabs = tb
         tb.setMaximumHeight(230)
         # detection
         w = QtWidgets.QWidget()
@@ -388,6 +389,7 @@ class MainWindow(QtWidgets.QMainWindow):
             wd.valueChanged.connect(self._det_changed)
         self.sp_pxmm.valueChanged.connect(self._det_changed)
         tb.addTab(w, "Movement")
+        tb.addTab(self._camera_image_tab(), "Camera")
         return tb
 
     # ------------------------------------------------------------------ stimuli tab
@@ -812,24 +814,32 @@ class MainWindow(QtWidgets.QMainWindow):
         hb.addStretch(1)
         fl.addRow(hb)
         bl.addWidget(g)
-        # image adjustments
-        g = QtWidgets.QGroupBox("Camera image (applied live - watch the preview on the Experiment tab)")
-        gl = QtWidgets.QGridLayout(g)
+        return box
+
+    def _camera_image_tab(self):
+        """Experiment panel, Camera tab: the camera's image settings and the software adjustment."""
+        w = QtWidgets.QWidget()
+        gl = QtWidgets.QGridLayout(w)
+        gl.setContentsMargins(8, 6, 8, 6)
+        gl.setVerticalSpacing(4)
         self.cam_spin, self.cam_now = {}, {}
         self.cam_overrides = {}           # properties changed by you, re-applied whenever the camera opens
         self.cam_defaults = {}            # what the camera reported before VisRig changed anything
         self.c_autoexp = QtWidgets.QComboBox()
-        self.c_autoexp.addItems(["camera default", "on", "off (manual exposure)"])
+        self.c_autoexp.addItems(["camera default", "on", "off (manual)"])
         self.c_autoexp.currentIndexChanged.connect(self._autoexp_changed)
         self.c_autofocus = QtWidgets.QComboBox()
         self.c_autofocus.addItems(["camera default", "on", "off"])
         self.c_autofocus.currentIndexChanged.connect(self._autofocus_changed)
-        gl.addWidget(QtWidgets.QLabel("Auto exposure"), 0, 0)
-        gl.addWidget(self.c_autoexp, 0, 1, 1, 2)
-        gl.addWidget(QtWidgets.QLabel("Autofocus"), 0, 3)
-        gl.addWidget(self.c_autofocus, 0, 4)
+        # 3 settings per row: the most used first
+        pos = {"brightness": (0, 0), "contrast": (0, 2), "gamma": (0, 4), "exposure": (1, 0), "gain": (1, 2),
+               "saturation": (2, 0), "sharpness": (2, 2), "focus": (2, 4)}
+        gl.addWidget(QtWidgets.QLabel("Auto exposure"), 1, 4)
+        gl.addWidget(self.c_autoexp, 1, 5)
+        gl.addWidget(QtWidgets.QLabel("Autofocus"), 3, 0)
+        gl.addWidget(self.c_autofocus, 3, 1)
         for i, (k, lab, step, tip) in enumerate(self.CAM_PROPS):
-            r, c0 = 1 + i // 2, (i % 2) * 3
+            r, c0 = pos[k]
             sp = QtWidgets.QDoubleSpinBox()
             sp.setRange(-100000, 100000)
             sp.setDecimals(1 if k == "exposure" else 0)
@@ -842,7 +852,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.cam_spin[k] = sp
             gl.addWidget(QtWidgets.QLabel(lab), r, c0)
             gl.addWidget(sp, r, c0 + 1)
-        r = 2 + (len(self.CAM_PROPS) - 1) // 2
+        r = 3
         hb = QtWidgets.QHBoxLayout()
         hb.addWidget(button("Read from camera", slot=lambda: self.procs.cam_send("camera_read")))
         hb.addWidget(button("Reset to camera values", slot=self._cam_reset,
@@ -850,15 +860,16 @@ class MainWindow(QtWidgets.QMainWindow):
         hb.addWidget(button("Driver settings…", slot=lambda: self.procs.cam_send("camera_prop", "settings", 1),
                             tip="the camera's own settings dialog (DirectShow cameras on Windows)"))
         hb.addStretch(1)
-        gl.addLayout(hb, r, 0, 1, 5)
+        gl.addLayout(hb, r, 2, 1, 4)
         self.lbl_camprops = QtWidgets.QLabel("Start the camera to read its settings. Values the driver ignores "
-                                             "jump back after you change them.")
+                                             "jump back after you change them. Camera index, size and driver: "
+                                             "Rig setup.")
         self.lbl_camprops.setWordWrap(True)
         self.lbl_camprops.setProperty("muted", True)
-        gl.addWidget(self.lbl_camprops, r + 1, 0, 1, 5)
+        gl.addWidget(self.lbl_camprops, r + 2, 0, 1, 6)
         # software adjustment
-        sw = QtWidgets.QGroupBox("Software adjustment (when the driver can't do it)")
-        sl = QtWidgets.QFormLayout(sw)
+        sw = QtWidgets.QGroupBox("Software adjustment (when the camera can't do it)")
+        sl = QtWidgets.QHBoxLayout(sw)
         self.sp_sbright = QtWidgets.QSpinBox()
         self.sp_sbright.setRange(-128, 128)
         self.sp_scontr = QtWidgets.QDoubleSpinBox()
@@ -871,23 +882,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_sgamma.setSingleStep(0.1)
         self.sp_sgamma.setValue(1.0)
         self.sp_sgamma.setToolTip("> 1 brightens the dark parts (the eye) without saturating the bright ones")
-        for w_ in (self.sp_sbright, self.sp_scontr, self.sp_sgamma):
+        for lab, w_ in (("Brightness", self.sp_sbright), ("Contrast", self.sp_scontr), ("Gamma", self.sp_sgamma)):
             w_.valueChanged.connect(self._soft_changed)
-        sl.addRow("Brightness", self.sp_sbright)
-        sl.addRow("Contrast", self.sp_scontr)
-        sl.addRow("Gamma", self.sp_sgamma)
-        hb = QtWidgets.QHBoxLayout()
-        hb.addWidget(button("Reset", slot=lambda: (self.sp_sbright.setValue(0), self.sp_scontr.setValue(1.0),
+            sl.addWidget(QtWidgets.QLabel(lab))
+            sl.addWidget(w_)
+        sl.addWidget(button("Reset", slot=lambda: (self.sp_sbright.setValue(0), self.sp_scontr.setValue(1.0),
                                                    self.sp_sgamma.setValue(1.0))))
-        n = QtWidgets.QLabel("Changes the image used for tracking and the recorded video. Prefer exposure, gain and "
-                             "IR light: they add real signal, this only stretches it.")
-        n.setWordWrap(True)
-        n.setProperty("muted", True)
-        hb.addWidget(n, 1)
-        sl.addRow(hb)
-        gl.addWidget(sw, r + 2, 0, 1, 5)
-        bl.addWidget(g)
-        return box
+        sw.setToolTip("Changes the image used for tracking and the recorded video. Prefer exposure, gain and IR "
+                      "light: they add real signal, this only stretches it.")
+        gl.addWidget(sw, r + 1, 0, 1, 6)
+        gl.setRowStretch(r + 3, 1)
+        sc = QtWidgets.QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+        sc.setWidget(w)
+        return sc
 
     def _soft_params(self):
         return {"brightness": self.sp_sbright.value(), "contrast": self.sp_scontr.value(),
@@ -1275,7 +1284,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._log(msg)
         self.lbl_run.setText(msg)
         if d["dropped"]:
-            self._log("⚠ %d dropped frames - see _frames.csv (dropped column)" % d["dropped"])
+            why = d.get("drop_causes") or {}
+            self._log("⚠ %d dropped frames%s - see _frames.csv (dropped, prep_ms, draw_ms columns)" % (
+                d["dropped"], (" - time went to: " + ", ".join("%s %d" % kv for kv in
+                                                              sorted(why.items(), key=lambda kv: -kv[1])))
+                if why else ""))
         self.prog.setValue(1000 if not d.get("aborted") else self.prog.value())
         self._append_session_log(d)
 
