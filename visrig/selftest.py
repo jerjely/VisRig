@@ -136,6 +136,37 @@ def _probe(log):
     log.check(abs(r["distance"] - 1230.3658) < 1e-3, "plan to a target 870 um below the surface: %.1f um" % r["distance"])
     tips = pl.tips()
     log.check(len(tips) == 4 and abs(np.linalg.norm(tips[0] - tips[3]) - 750) < 1e-6, "4 shanks, 250 um apart")
+    mz = ProbePlan(pitch=45, dist_source="z", man_z=2142.5)
+    mz.sync_xz()
+    log.check(abs(mz.distance - 3030) < 1 and ProbePlan.from_dict({"use_xz": True}).dist_source == "xz",
+              "manipulator Z 2142.5 alone at 45 deg -> %.0f um along the probe" % mz.distance)
+    m = ProbePlan(pitch=45, dist_source="xz", man_x=2142.5, man_z=-2142.5)
+    m.sync_xz()
+    dd, ang = m.xz_distance()
+    log.check(abs(m.distance - 3030) < 1 and abs(ang - 45) < 1e-6,
+              "manipulator X 2142.5 / Z 2142.5 -> %.0f um along the probe at %.0f deg" % (m.distance, ang))
+    from .probe import Atlas, BREGMA_CCF
+    at = Atlas.__new__(Atlas)                      # tiny synthetic atlas: brain starts 1000 um below bregma
+    at.res, at.acr = 25.0, {1: "CTX", 2: "SC"}
+    vol = np.zeros((440, 320, 460), np.uint16)
+    top = int((BREGMA_CCF[1] + 1000) / 25)
+    vol[:, top:top + 40, :] = 1
+    vol[:, top + 40:, :] = 2
+    vol[200, top + 20, 230] = 2                    # a one-voxel speck inside the cortex
+    at.vol = vol
+    sdv = at.surface_dv(-3000, 500)
+    reg = at.regions_along(np.array([-3000.0, 500.0, 500.0]), np.array([-3000.0, 500.0, 2500.0]))
+    log.check(sdv is not None and abs(sdv - 1000) <= 25 and [r[2] for r in reg] == ["outside", "CTX", "SC"]
+              and all(r[1] - r[0] >= 40 for r in reg),
+              "atlas: brain surface found (DV %s), regions along a probe without zero-length slivers (%s)" % (
+                  None if sdv is None else "%.0f" % sdv, " → ".join("%s %.0f" % (r[2], r[1] - r[0]) for r in reg)))
+    a = ProbePlan(pitch=45, yaw=0, head_tilt=15, distance=2000)
+    b = ProbePlan(pitch=30, yaw=0, head_tilt=0, distance=2000)
+    c = ProbePlan(pitch=45, yaw=180, head_tilt=15, distance=2000)
+    log.check(abs(a.brain_pitch - 30) < 1e-9 and np.allclose(a.tips(), b.tips())
+              and abs(a.summary()["depth_below_surface"] - 1000) < 1e-6 and abs(c.brain_pitch - 60) < 1e-9,
+              "head tilted 15 deg nose down: 45 deg on the manipulator = 30 deg to the brain heading anterior "
+              "(60 deg heading posterior)")
 
 
 def _sync(log):
@@ -338,6 +369,35 @@ def _pupil(log):
                                 "confidence": 0.9})
     log.check(out["moving"] == "right" and out["size"] == "dilating",
               "kinematics: eye moving right, pupil dilating (%s, %s)" % (out["moving"], out["size"]))
+    res = {}
+    for ax in ("x", "y", "xy"):
+        k = Kinematics(axes=ax)
+        for i in range(40):
+            o = k.update(i / 30, {"valid": True, "cx": 100, "cy": 300 - 3 * i, "diameter": 30, "confidence": 0.9})
+        res[ax] = o["moving"]
+    log.check(res["x"] == "still" and res["y"] == "up" and res["xy"] == "up",
+              "movement axes: an upward movement is ignored in 'x' mode, seen in 'y' and 'x + y' (%s, %s, %s)"
+              % (res["x"], res["y"], res["xy"]))
+    # optokinetic sawtooth: slow drift right 1.5 px/s, a quick 9 px reset left every 6 s
+    k, rng, x, st = Kinematics(), np.random.default_rng(0), 100.0, []
+    for i in range(30 * 30):
+        t = i / 30
+        x += -4.5 if (t % 6.0) < 1 / 15 else 1.5 / 30
+        st.append(k.update(t, {"valid": True, "confidence": 0.9, "cx": x + rng.normal(0, 0.3),
+                               "cy": 80 + rng.normal(0, 0.3), "diameter": 30})["moving"])
+    st = st[90:]
+    fr = st.count("drift-right") / len(st)
+    log.check(fr > 0.6 and "left" in st and not any(v.startswith("drift-l") for v in st),
+              "kinematics: optokinetic slow phase seen as 'drifting right' (%.0f %% of the time), the quick "
+              "reset as 'moving left'" % (100 * fr))
+    from .gui.widgets import Traces
+    valid = np.ones(40, bool)
+    valid[20] = False
+    d = np.full(40, 30.0)
+    d[10] = 22.0                                        # one-frame dip (eyelid / blur)
+    m = Traces.blink_mask(valid, d)
+    log.check(not m[10] and not m[17:24].any() and m[:9].all() and m[25:].all(),
+              "trace display hides a lost pupil (+-3 frames) and one-frame diameter dips")
     first, n = _speck_lock_case(PupilDetector)
     log.check(first is not None and first <= 3 and n >= 15,
               "no lock-on: a speck accepted while the eye was closed does not hide the pupil afterwards "

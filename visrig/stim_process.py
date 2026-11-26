@@ -102,6 +102,9 @@ class Engine:
         self.fps = 60.0
         self.idle_mode = "grey"
         self.spot = None              # RF spot finder: dict(azi, ele, diam, mode) shown between runs
+        self.preview_on = False       # GUI "Screen" view open: send a light description of the frame ~12 Hz
+        self._pv_t = 0.0
+        self._pv_tex = {}
         self.stop_req = False
         self.quit = False
         self.glfw = None
@@ -282,6 +285,7 @@ class Engine:
         glfw.set_key_callback(win, self._on_key)
         self.ctx = moderngl.create_context()
         fw, fh = glfw.get_framebuffer_size(win)
+        self.fb_size = (fw, fh)
         self.ctx.viewport = (0, 0, fw, fh)
         from .render import Renderer
         self.renderer = Renderer(self.ctx, (fw, fh), self.geom)
@@ -385,6 +389,35 @@ class Engine:
             self.send("stall", {"seconds": seconds, "iconified": iconified,
                                 "primary": self.win_info.get("primary", False)})
 
+    def cmd_preview(self, on):
+        self.preview_on = bool(on)
+        self._pv_tex = {}
+
+    def _preview(self, fr, ttl=False, label=""):
+        """Send what is on the screen (shapes, not pixels) for the GUI's small preview, at most ~12 Hz.
+        Images (RFM) go as an 8x smaller copy, only when they change; nothing is read back from the GPU."""
+        if not self.preview_on:
+            return
+        now = time.perf_counter()
+        if now - self._pv_t < 0.08:
+            return
+        self._pv_t = now
+        import dataclasses
+        prims = []
+        for pr in fr.prims:
+            if pr.kind == "image" and pr.image is not None:
+                if self._pv_tex.get(pr.tex) != pr.tex_index:
+                    self._pv_tex[pr.tex] = pr.tex_index
+                    import numpy as np
+                    small = np.ascontiguousarray(np.asarray(pr.image)[::8, ::8])
+                else:
+                    small = None                    # unchanged: the GUI keeps the last one
+                prims.append(dataclasses.replace(pr, image=small, next_image=None))
+            else:
+                prims.append(dataclasses.replace(pr, image=None, next_image=None) if pr.kind == "image" else pr)
+        self.send("preview", {"prims": prims, "pd": fr.pd, "ttl": int(bool(ttl)), "label": label,
+                              "size": getattr(self, "fb_size", None)})
+
     def _idle_frame(self):
         from .stimuli.base import Frame, Prim
         m = self.idle_mode
@@ -408,7 +441,10 @@ class Engine:
                 fr = Frame(tuple(fr.prims) + (Prim("ellipse", float(sp["azi"]), float(sp["ele"]), diam, diam, 0.0,
                                                    (c, c, c)),), False, fr.pd)
         self.renderer.draw(fr)
-        return self._flip()
+        t = self._flip()
+        self._preview(fr, False, {"grey": "", "pd_flash": "placing the photodiode patch"}.get(self.idle_mode, "")
+                      + (" · RF spot finder" if self.spot else ""))
+        return t
 
     def _grid_prims(self):
         """Alignment pattern: lines every 10 deg (thick every 30), centre cross."""
@@ -507,6 +543,8 @@ class Engine:
                             self.stop_req = True
                         elif cmd[0] == "ir":
                             self.cmd_ir(*cmd[1:])
+                        elif cmd[0] == "preview":
+                            self.cmd_preview(*cmd[1:])
                         elif cmd[0] == "quit":
                             self.stop_req = True
                             self.quit = True
@@ -575,6 +613,7 @@ class Engine:
                     self.send("progress", {"frame": i + 1, "total": total, "label": label, "dropped": dropped,
                                            "elapsed": t - t_run0, "ttl": int(ttl_level),
                                            "event": cur["event"] if cur else -1})
+                self._preview(fr, ttl_level, label)
                 t_free = time.perf_counter()
             # one grey frame after the last stimulus frame: its flip ends the last event
             from .stimuli.base import Frame as _F

@@ -409,7 +409,7 @@ class ScreenMap(QtWidgets.QWidget):
 # ---------------------------------------------------------------------- pupil view
 class PupilView(QtWidgets.QWidget):
     """Camera preview with the fitted ellipse, centre, ROI and (optionally) the threshold mask.
-    In ROI mode, drag a rectangle to set the region of interest (full-frame pixels)."""
+    Drag a rectangle on the picture to set the region of interest (full-frame pixels)."""
     roi_drawn = QtCore.Signal(tuple)
 
     def __init__(self, parent=None):
@@ -424,6 +424,8 @@ class PupilView(QtWidgets.QWidget):
         self.drag = None
         self.message = "Camera off"
         self.setMouseTracking(True)
+        self.setCursor(QtCore.Qt.CrossCursor)
+        self.setToolTip("Drag a box around the eye to set the region the pupil is searched in")
 
     def set_frame(self, d):
         a = d["img"]
@@ -495,20 +497,28 @@ class PupilView(QtWidgets.QWidget):
         elif res:
             p.setPen(QtGui.QColor(theme.BAD))
             p.drawText(r.adjusted(8, 6, 0, 0), QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop, "pupil not found")
-        if roi and self.img is not None and roi[2] * self.scale >= self.img.width() - 2 and not self.roi_mode:
-            p.setPen(QtGui.QColor(theme.GOLD))
-            p.drawText(r.adjusted(8, 0, 0, -6), QtCore.Qt.AlignLeft | QtCore.Qt.AlignBottom,
-                       "No ROI: the black background is darker than the pupil - Draw ROI around the eye")
+        if roi and self.img is not None and roi[2] * self.scale >= self.img.width() - 2 and not self.roi_mode \
+                and not self.drag:
+            self._hint(p, r, "No ROI yet - drag a box around the eye with the mouse")
         if self.drag:
             p.setPen(QtGui.QPen(QtGui.QColor(theme.GOLD), 2))
             p.drawRect(QtCore.QRectF(self.drag[0], self.drag[1]).normalized())
-        if self.roi_mode:
-            p.setPen(QtGui.QColor(theme.GOLD))
-            p.drawText(r.adjusted(8, 0, 0, -6), QtCore.Qt.AlignLeft | QtCore.Qt.AlignBottom,
-                       "drag a rectangle around the eye")
+        if self.roi_mode and not self.drag:
+            self._hint(p, r, "Drag a box around the eye")
+
+    @staticmethod
+    def _hint(p, r, text):
+        """One line on a dark band at the bottom of the picture (elided if the picture is narrow)."""
+        fm = p.fontMetrics()
+        band = QtCore.QRectF(r.x(), r.bottom() - fm.height() - 8, r.width(), fm.height() + 8)
+        p.fillRect(band, QtGui.QColor(11, 18, 36, 190))
+        p.setPen(QtGui.QColor(theme.GOLD))
+        p.drawText(band.adjusted(8, 0, -8, 0), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter,
+                   fm.elidedText(text, QtCore.Qt.ElideRight, int(band.width() - 16)))
 
     def mousePressEvent(self, ev):
-        if self.roi_mode and self.img is not None and ev.button() == QtCore.Qt.LeftButton:
+        # drag a box anywhere on the picture to set the ROI (the Draw ROI button does the same)
+        if self.img is not None and ev.button() == QtCore.Qt.LeftButton:
             self.drag = [ev.position(), ev.position()]
 
     def mouseMoveEvent(self, ev):
@@ -528,9 +538,97 @@ class PupilView(QtWidgets.QWidget):
             self.update()
 
 
+# ---------------------------------------------------------------------- screen preview
+class ScreenPreview(QtWidgets.QWidget):
+    """Small copy of the stimulus screen, redrawn here from the description the stimulus process sends
+    (~12 Hz) with the numpy reference renderer - the stimulus loop never reads pixels back."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.img = None
+        self.geom = None
+        self.size_px = None
+        self.tex = {}                      # last small image per texture name (sent only when it changes)
+        self.info = "Open the stimulus window (Rig setup) to see the screen here"
+        self.ttl = 0
+        self.setMinimumSize(320, 180)
+
+    def set_geometry(self, g):
+        self.geom = g
+
+    def show_frame(self, d):
+        if self.geom is None:
+            return
+        import dataclasses
+        from ..render import reference_image
+        from ..stimuli.base import Frame
+        size = d.get("size") or (self.geom.width_px, self.geom.height_px)
+        sw, sh = size
+        aspect = sw / float(sh)
+        W = int(max(160, min(640, self.width())))
+        H = int(round(W / aspect))
+        k = W / float(sw)
+        prims = []
+        for pr in d.get("prims", []):
+            if pr.kind == "image":
+                if pr.image is not None:
+                    self.tex[pr.tex] = pr.image
+                img = self.tex.get(pr.tex)
+                if img is None:
+                    continue
+                pr = dataclasses.replace(pr, image=img)
+            if pr.space == "pix":            # pixel prims: scale to the preview size
+                pr = dataclasses.replace(pr, x=pr.x * k, y=pr.y * k, w=pr.w * k, h=pr.h * k)
+            prims.append(pr)
+        g = self.geom
+        try:
+            a = reference_image(Frame(tuple(prims), False, d.get("pd")), g, (W, H))
+        except Exception as e:                # never let a preview problem disturb the app
+            self.info = "preview: %s" % e
+            self.update()
+            return
+        a = np.ascontiguousarray(a)
+        self.img = QtGui.QImage(a.data, W, H, 3 * W, QtGui.QImage.Format_RGB888).copy()
+        self.ttl = int(d.get("ttl", 0))
+        self.info = d.get("label") or ""
+        self.update()
+
+    def clear(self, msg):
+        self.img, self.info, self.tex = None, msg, {}
+        self.update()
+
+    def paintEvent(self, ev):
+        p = QtGui.QPainter(self)
+        p.fillRect(self.rect(), QtGui.QColor("#0b1224"))
+        if self.img is None:
+            p.setPen(QtGui.QColor("#9fb3cc"))
+            p.drawText(self.rect().adjusted(10, 10, -10, -10), QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap,
+                       self.info)
+            return
+        iw, ih = self.img.width(), self.img.height()
+        s = min(self.width() / iw, (self.height() - 26) / ih)
+        w, h = iw * s, ih * s
+        r = QtCore.QRectF((self.width() - w) / 2, 4, w, h)
+        p.drawImage(r, self.img)
+        p.setPen(QtGui.QPen(QtGui.QColor("#5d6b80"), 1))
+        p.drawRect(r)
+        # TTL lamp + label under the picture
+        y = r.bottom() + 4
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setBrush(QtGui.QColor(theme.OK if self.ttl else "#3a465c"))
+        p.setPen(QtCore.Qt.NoPen)
+        p.drawEllipse(QtCore.QRectF(r.x(), y + 3, 12, 12))
+        p.setPen(QtGui.QColor("#dbe4f0"))
+        fm = p.fontMetrics()
+        txt = ("TTL HIGH   " if self.ttl else "TTL low   ") + self.info
+        p.drawText(QtCore.QRectF(r.x() + 18, y, r.width() - 18, 18), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter,
+                   fm.elidedText(txt, QtCore.Qt.ElideRight, int(r.width() - 18)))
+
+
 # ---------------------------------------------------------------------- traces
 class Traces(QtWidgets.QWidget):
     """Last N seconds: pupil diameter, centre x / y, TTL."""
+    axes_changed = QtCore.Signal(str)
 
     def __init__(self, seconds=30.0, parent=None):
         super().__init__(parent)
@@ -542,8 +640,38 @@ class Traces(QtWidgets.QWidget):
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(2)
+        kl = QtWidgets.QHBoxLayout()
+        kl.setSpacing(10)
         self.key = QtWidgets.QLabel(self._key_html("px"))
-        lay.addWidget(self.key)
+        kl.addWidget(self.key)
+        # which eye movement is shown AND measured: x = left / right (default), y = up / down, or both
+        self.axes = "x"
+        self.ax_btns = {}
+        grp = QtWidgets.QButtonGroup(self)
+        grp.setExclusive(True)
+        for key, lab, col, tip in (("x", "x  ←→", "#c8463f", "left / right only (shown and measured)"),
+                                   ("y", "y  ↑↓", "#2e9e6a", "up / down only (shown and measured)"),
+                                   ("xy", "x + y", theme.NAVY_3, "both, and movements in any direction")):
+            b = QtWidgets.QToolButton()
+            b.setText(lab)
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            b.setStyleSheet("QToolButton { color:%s; font-weight:700; padding:1px 8px; border:1px solid #c9d3e0; "
+                            "border-radius:6px; background:white; } QToolButton:checked { background:%s; "
+                            "color:white; border-color:%s; }" % (col, col, col))
+            b.clicked.connect(lambda _=False, k=key: self.set_axes(k, emit=True))
+            grp.addButton(b)
+            self.ax_btns[key] = b
+            kl.addWidget(b)
+        self.ax_btns["x"].setChecked(True)
+        self.cb_blink = QtWidgets.QCheckBox("hide blinks")
+        self.cb_blink.setChecked(True)
+        self.cb_blink.setToolTip("leave out frames around a lost pupil and single frames where the pupil suddenly "
+                                 "looks much smaller (eyelid, motion blur) - display only, the recording keeps all")
+        self.cb_blink.toggled.connect(lambda *_: self.refresh())
+        kl.addWidget(self.cb_blink)
+        kl.addStretch(1)
+        lay.addLayout(kl)
         self.glw = pg.GraphicsLayoutWidget()
         lay.addWidget(self.glw)
         self.p_d = self.glw.addPlot(row=0, col=0)
@@ -571,10 +699,43 @@ class Traces(QtWidgets.QWidget):
 
     @staticmethod
     def _key_html(unit):
-        return ("<span style='color:%s'>━ pupil diameter (%s)</span> &nbsp; <span style='color:#c8463f'>━ x</span> "
-                "<span style='color:#2e9e6a'>━ y</span> <span style='color:%s'>(%s from mean; right / up +)</span>"
-                " &nbsp; <span style='color:%s'>▆ TTL</span>" % (theme.ACCENT, unit, theme.MUTED, "px",
-                                                                  theme.NAVY_3))
+        return ("<span style='color:%s'>━ pupil diameter (%s)</span> &nbsp; <span style='color:%s'>▆ TTL</span>"
+                " &nbsp; <span style='color:%s'>eye movement (px from the mean, right / up +):</span>" % (
+                    theme.ACCENT, unit, theme.NAVY_3, theme.MUTED))
+
+    def set_axes(self, key, emit=False):
+        if key not in self.ax_btns:
+            key = "x"
+        self.axes = key
+        self.ax_btns[key].setChecked(True)
+        self.refresh()
+        if emit:
+            self.axes_changed.emit(key)
+
+    @staticmethod
+    def blink_mask(valid, d, pad=3, jump=0.12):
+        """True where a sample should be drawn: not within `pad` samples of a lost pupil, and not a short dip
+        of the diameter (> `jump` below the median of the 9 surrounding samples: eyelid, motion blur)."""
+        ok = valid.copy()
+        n = len(ok)
+        if n == 0:
+            return ok
+        bad = np.flatnonzero(~valid)
+        for k in range(1, pad + 1):
+            ok[np.clip(bad - k, 0, n - 1)] = False
+            ok[np.clip(bad + k, 0, n - 1)] = False
+        if n >= 9:
+            dd = np.where(valid, d, np.nan)
+            pad_d = np.concatenate([np.full(4, np.nan), dd, np.full(4, np.nan)])
+            win = np.lib.stride_tricks.sliding_window_view(pad_d, 9)
+            with np.errstate(all="ignore"):
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    med = np.nanmedian(win, axis=1)
+            dip = np.isfinite(med) & (dd < med * (1.0 - jump))
+            ok &= ~dip
+        return ok
 
     def add(self, samples):
         self.buf.extend(samples)
@@ -595,6 +756,8 @@ class Traces(QtWidgets.QWidget):
         a = np.array(self.buf, dtype=float)
         t = a[:, 0] - a[-1, 0]
         valid = a[:, 4] > 0
+        if self.cb_blink.isChecked():
+            valid = self.blink_mask(valid, a[:, 3])
         d = np.where(valid, a[:, 3], np.nan)
         x = np.where(valid, a[:, 1], np.nan)
         y = np.where(valid, a[:, 2], np.nan)
@@ -603,9 +766,27 @@ class Traces(QtWidgets.QWidget):
         mx = np.nanmean(x) if np.any(valid) else 0.0
         my = np.nanmean(y) if np.any(valid) else 0.0
         self.c_d.setData(t, d, connect="finite")
-        self.c_x.setData(t, x - mx, connect="finite")
-        self.c_y.setData(t, -(y - my), connect="finite")         # up = positive
+        if self.axes in ("x", "xy"):
+            self.c_x.setData(t, x - mx, connect="finite")
+        else:
+            self.c_x.setData([], [])
+        if self.axes in ("y", "xy"):
+            self.c_y.setData(t, -(y - my), connect="finite")     # up = positive
+        else:
+            self.c_y.setData([], [])
         self.c_t.setData(t, a[:, 5])
+        # eye position range from the 1st-99th percentile, so a single wild value cannot squash the trace
+        shown = []
+        if self.axes in ("x", "xy"):
+            shown.append(x - mx)
+        if self.axes in ("y", "xy"):
+            shown.append(-(y - my))
+        vals = np.concatenate(shown) if shown else np.zeros(0)
+        vals = vals[np.isfinite(vals)]
+        if len(vals) > 5:
+            lo, hi = np.percentile(vals, [1, 99])
+            mid, half = (lo + hi) / 2, max(3.0, (hi - lo) / 2 * 1.25)
+            self.p_xy.setYRange(mid - half, mid + half, padding=0)
         unit = "mm" if self.px_per_mm > 0 else "px"
         if getattr(self, "_unit", None) != unit:
             self._unit = unit

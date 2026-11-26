@@ -161,13 +161,31 @@ class Kinematics:
     ~2 px/s (99th percentile ~40 px/s), so 20 px/s marks real movements; diameter changes over 1 s
     are mostly within +-5 %/s."""
 
-    def __init__(self, window=0.2, size_window=1.0, move_thresh=20.0, size_thresh=8.0, min_conf=0.3):
+    NAMES = ["right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right"]
+
+    def __init__(self, window=0.2, size_window=1.0, move_thresh=20.0, size_thresh=8.0, min_conf=0.3,
+                 drift_window=2.0, drift_thresh=1.0, axes="x"):
         self.window = window
         self.size_window = size_window
         self.move_thresh = move_thresh      # px/s
         self.size_thresh = size_thresh      # % of diameter per second
         self.min_conf = min_conf
+        # slow drift (e.g. the slow phase of the optokinetic response to drifting gratings): slope over the
+        # last drift_window s since the last fast movement; at rest it is ~0.2 px/s (90th percentile ~0.9)
+        self.drift_window = drift_window
+        self.drift_thresh = drift_thresh    # px/s
+        self.t_fast = -1e9
+        self.axes = axes                    # "x" (left / right only), "y" (up / down only) or "xy"
         self.buf = collections.deque()
+
+    def _axes(self, vx, vy):
+        """the velocity components that count for the chosen axes"""
+        return (vx if self.axes != "y" else 0.0), (vy if self.axes != "x" else 0.0)
+
+    @classmethod
+    def direction(cls, vx, vy):
+        ang = math.degrees(math.atan2(-vy, vx))                  # image y grows downwards
+        return cls.NAMES[int(((ang + 22.5) % 360) // 45)]
 
     @staticmethod
     def _slope(a, col):
@@ -177,10 +195,10 @@ class Kinematics:
 
     def update(self, t, res):
         out = {"vx": math.nan, "vy": math.nan, "speed": math.nan, "dd": math.nan, "dd_pct": math.nan,
-               "moving": "", "size": ""}
+               "drift_vx": math.nan, "drift_vy": math.nan, "moving": "", "size": ""}
         if res.get("valid") and res.get("confidence", 0) >= self.min_conf:
             self.buf.append((t, res["cx"], res["cy"], res["diameter"]))
-        keep = max(self.window, self.size_window)
+        keep = max(self.window, self.size_window, self.drift_window)
         while self.buf and t - self.buf[0][0] > keep:
             self.buf.popleft()
         if not res.get("valid"):
@@ -191,14 +209,21 @@ class Kinematics:
         recent = a[a[:, 0] >= t - self.window] if len(a) else a
         if len(recent) >= 3:
             vx, vy = self._slope(recent, 1), self._slope(recent, 2)
-            sp = math.hypot(vx, vy)
+            ex, ey = self._axes(vx, vy)
+            sp = math.hypot(ex, ey)
             out.update(vx=vx, vy=vy, speed=sp)
             if sp > self.move_thresh:
-                ang = math.degrees(math.atan2(-vy, vx))          # image y grows downwards
-                names = ["right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right"]
-                out["moving"] = names[int(((ang + 22.5) % 360) // 45)]
+                out["moving"] = self.direction(ex, ey)
+                self.t_fast = t
             else:
                 out["moving"] = "still"
+                # slow drift since the last fast movement (a saccade would dominate the slope)
+                dw = a[a[:, 0] >= max(t - self.drift_window, self.t_fast + 0.1)]
+                if len(dw) >= 10 and dw[-1, 0] - dw[0, 0] >= 0.6 * self.drift_window:
+                    dvx, dvy = self._axes(self._slope(dw, 1), self._slope(dw, 2))
+                    out.update(drift_vx=dvx, drift_vy=dvy)
+                    if math.hypot(dvx, dvy) > self.drift_thresh:
+                        out["moving"] = "drift-" + self.direction(dvx, dvy)
         sw = a[a[:, 0] >= t - self.size_window] if len(a) else a
         if len(sw) >= 5 and sw[-1, 0] - sw[0, 0] > 0.5 * self.size_window:
             dd = self._slope(sw, 3)

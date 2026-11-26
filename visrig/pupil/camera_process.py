@@ -212,9 +212,11 @@ class CameraWorker:
         det = {k: v for k, v in params.items() if k in self.det.p}
         if det:
             self.det.set(**det)
-        for k in ("move_thresh", "size_thresh", "window", "size_window"):
+        for k in ("move_thresh", "size_thresh", "window", "size_window", "drift_thresh", "drift_window"):
             if k in params:
                 setattr(self.kin, k, float(params[k]))
+        if params.get("axes") in ("x", "y", "xy"):
+            self.kin.axes = params["axes"]
         if "show_mask" in params:
             self.show_mask = bool(params["show_mask"])
         if "soft" in params:

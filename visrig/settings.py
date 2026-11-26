@@ -28,7 +28,7 @@ DEFAULTS = {
     "camera": {"index": 0, "width": 640, "height": 480, "fps": 30, "backend": "auto",
                "props": {}, "soft": {"brightness": 0, "contrast": 1.0, "gamma": 1.0}},
     "detector": {},
-    "kin": {"move_thresh": 20.0, "size_thresh": 8.0},
+    "kin": {"move_thresh": 20.0, "size_thresh": 8.0, "drift_thresh": 1.0},
     "px_per_mm": 0.0,
     "probe": {},
     "window": {},

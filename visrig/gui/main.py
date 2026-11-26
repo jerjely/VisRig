@@ -19,7 +19,7 @@ from ..stimuli.base import Context
 from ..version import __version__
 from . import theme
 from .theme import button
-from .widgets import ParamForm, PupilView, ScreenMap, Traces, fmt_minutes, set_chip, status_chip
+from .widgets import ParamForm, PupilView, ScreenMap, ScreenPreview, Traces, fmt_minutes, set_chip, status_chip
 
 LONG_NAME = "Rig controller for visual Neuropixels recordings"
 
@@ -208,7 +208,24 @@ class MainWindow(QtWidgets.QMainWindow):
         hp.addWidget(button("Probe…", slot=lambda: self.tabs.setCurrentWidget(self.probe_tab),
                             tip="angled insertion: depth calculator and planner (Probe tab)"))
         f.addRow("Probe", hp)
-        ll.addWidget(g)
+        # the Session box can show the stimulus screen instead (Stimulus and Run stay)
+        self.left_stack = QtWidgets.QStackedWidget()
+        self.left_stack.addWidget(g)
+        gs = QtWidgets.QGroupBox("Stimulus screen (preview)")
+        gsl = QtWidgets.QVBoxLayout(gs)
+        self.screen = ScreenPreview()
+        gsl.addWidget(self.screen, 1)
+        hb_s = QtWidgets.QHBoxLayout()
+        note = QtWidgets.QLabel("Redrawn ~12×/s from what the stimulus program shows; dropped frames do not show "
+                                "here (photodiode, _frames.csv).")
+        note.setWordWrap(True)
+        note.setProperty("muted", True)
+        hb_s.addWidget(note, 1)
+        hb_s.addWidget(button("Session ◂", slot=lambda: self.b_screen.setChecked(False),
+                              tip="back to the session details"))
+        gsl.addLayout(hb_s)
+        self.left_stack.addWidget(gs)
+        ll.addWidget(self.left_stack)
 
         g = QtWidgets.QGroupBox("Stimulus")
         sl = QtWidgets.QVBoxLayout(g)
@@ -281,9 +298,22 @@ class MainWindow(QtWidgets.QMainWindow):
         top.addWidget(self.b_ir)
         top.addWidget(self.b_cam)
         top.addWidget(self.b_rec)
+        top.addWidget(button("Draw ROI", slot=self._start_roi, tip="drag a box around the eye in the picture "
+                                                                  "(dragging on the picture works too)"))
+        self.b_screen = button("🖥 Screen", slot=None,
+                               tip="show the stimulus screen in place of the session details")
+        self.b_screen.setCheckable(True)
+        self.b_screen.toggled.connect(self._toggle_screen)
+        top.addWidget(self.b_screen)
+        self.b_settings = button("⚙ Settings", slot=self._toggle_det_box,
+                                 tip="show / hide the detection, movement and camera settings below")
+        self.b_settings.setCheckable(True)
+        top.addWidget(self.b_settings)
         top.addStretch(1)
         self.lbl_camfps = QtWidgets.QLabel("")
         self.lbl_camfps.setProperty("muted", True)
+        self.lbl_camfps.setMinimumWidth(190)                     # changing text must not shift the bar
+        self.lbl_camfps.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         top.addWidget(self.lbl_camfps)
         rlay.addLayout(top)
         vs = QtWidgets.QSplitter(QtCore.Qt.Vertical)
@@ -306,19 +336,49 @@ class MainWindow(QtWidgets.QMainWindow):
             lab.setProperty("muted", True)
             rdl.addWidget(lab, 0, i)
             rdl.addWidget(w, 1, i)
+            # fixed size: the texts change every frame, and must not push the picture or the columns around
+            w.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+            w.setFixedHeight(44)
+            w.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
+            rdl.setColumnStretch(i, (2, 3, 3, 2)[i])
+        rd.setFixedHeight(70)
         rdw = QtWidgets.QWidget()
         rdwl = QtWidgets.QVBoxLayout(rdw)
         rdwl.setContentsMargins(0, 0, 0, 0)
         rdwl.addWidget(rd)
         self.traces = Traces(30.0)
+        self.traces.axes_changed.connect(lambda *_: self._det_changed())
         rdwl.addWidget(self.traces, 1)
         vs.addWidget(rdw)
         vs.setSizes([330, 420])
         rlay.addWidget(vs, 1)
         rlay.addWidget(self._detector_box())
+        self.b_settings.setChecked(True)
         split.addWidget(right)
         split.setSizes([520, 760])
         return split
+
+    def _toggle_screen(self, on):
+        self.left_stack.setCurrentIndex(1 if on else 0)
+        self.screen.set_geometry(self._geom_from_ui())
+        self.procs.stim_send("preview", bool(on))
+        if not (self.win_info or {}).get("open"):
+            self.screen.clear("Open the stimulus window (Rig setup) to see the screen here")
+        self._sync_screen_page()
+
+    def _sync_screen_page(self):
+        if self.left_stack.currentIndex() != 1:
+            return
+        lp = getattr(self, "_last_preview", 0.0)
+        if (self.win_info or {}).get("open") and time.time() - lp > 2.0 and time.time() - getattr(
+                self, "_preview_asked", 0.0) > 2.0:
+            self._preview_asked = time.time()             # ask again (e.g. switched on during a run)
+            self.procs.stim_send("preview", True)
+            if time.time() - lp > 4.0:
+                self.screen.clear("Waiting for the stimulus window…")
+
+    def _toggle_det_box(self, *a):
+        self.det_tabs.setVisible(self.b_settings.isChecked())
 
     def _detector_box(self):
         tb = QtWidgets.QTabWidget()
@@ -396,13 +456,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_pxmm.setDecimals(2)
         self.sp_pxmm.setSpecialValueText("off (pixels)")
         self.sp_pxmm.setToolTip("camera pixels per mm at the eye; 0 = show pixels")
-        fl.addRow("Eye moving above", self.sp_move)
+        self.sp_drift = QtWidgets.QDoubleSpinBox()
+        self.sp_drift.setRange(0.1, 100)
+        self.sp_drift.setSingleStep(0.1)
+        self.sp_drift.setSuffix(" px/s")
+        self.sp_drift.setToolTip("slow drift over 2 s, e.g. the slow phase of the optokinetic response to "
+                                 "drifting gratings; at rest this eye drifts ~0.2 px/s (90 % of the time below 0.9)")
+        self.sp_move.setToolTip("fast movements (saccades, the quick reset of the optokinetic response), "
+                                "measured over 0.2 s")
+        fl.addRow("Eye moving (fast) above", self.sp_move)
+        fl.addRow("Eye drifting (slow) above", self.sp_drift)
         fl.addRow("Pupil changing above", self.sp_size)
         hc = QtWidgets.QHBoxLayout()
         hc.addWidget(self.sp_pxmm)
         hc.addWidget(button("Calibrate with a ruler…", slot=self._calibrate))
         fl.addRow("Scale (px per mm)", hc)
-        for wd in (self.sp_move, self.sp_size):
+        for wd in (self.sp_move, self.sp_size, self.sp_drift):
             wd.valueChanged.connect(self._det_changed)
         self.sp_pxmm.valueChanged.connect(self._det_changed)
         tb.addTab(w, "Movement")
@@ -1012,6 +1081,11 @@ class MainWindow(QtWidgets.QMainWindow):
         for wdg in (self.g_width, self.g_dist, self.g_ex, self.g_ey, self.g_pdx, self.g_pdy, self.g_pds, self.g_mode):
             wdg.blockSignals(False)
         self._update_geom_label()
+        self.b_settings.setChecked(bool(s.get("show_settings", True)))
+        self._toggle_det_box()
+        tr = s.get("traces") or {}
+        self.traces.set_axes(tr.get("axes", "x"))
+        self.traces.cb_blink.setChecked(bool(tr.get("hide_blinks", True)))
         c = s["camera"]
         self.sp_cam.setValue(int(c.get("index", 0)))
         self.sp_cw.setValue(int(c.get("width", 640)))
@@ -1036,7 +1110,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dt.update(s.get("detector") or {})
         self._det_roi = dt.get("roi")
         widgets = (self.c_thrmode, self.sl_thr, self.sp_off, self.sp_blur, self.sp_close, self.sp_circ, self.sp_mind,
-                   self.sp_move, self.sp_size, self.sp_pxmm, self.sp_open, self.sp_conf)
+                   self.sp_move, self.sp_size, self.sp_drift, self.sp_pxmm, self.sp_open, self.sp_conf)
         for wdg in widgets:
             wdg.blockSignals(True)
         self.c_thrmode.setCurrentText(dt["threshold_mode"])
@@ -1050,6 +1124,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_open.setValue(int(dt["open"]))
         self.sp_conf.setValue(float(dt["min_confidence"]))
         self.sp_move.setValue(float(s["kin"].get("move_thresh", 20)))
+        self.sp_drift.setValue(float(s["kin"].get("drift_thresh", 1.0)))
         self.sp_size.setValue(float(s["kin"].get("size_thresh", 8)))
         self.sp_pxmm.setValue(float(s.get("px_per_mm", 0)))
         for wdg in widgets:
@@ -1084,11 +1159,14 @@ class MainWindow(QtWidgets.QMainWindow):
                         "assume_fps": self.sp_fps.value(), "idle": self.c_idle.currentText()}
         s["geometry"] = self._geom_from_ui().to_dict()
         s["serial"] = {"port": self.c_port.currentText().split(" - ")[0].strip()}
+        s["show_settings"] = self.b_settings.isChecked()
+        s["traces"] = {"axes": self.traces.axes, "hide_blinks": self.traces.cb_blink.isChecked()}
         s["camera"] = {"index": self.sp_cam.value(), "width": self.sp_cw.value(), "height": self.sp_ch.value(),
                        "fps": self.sp_cfps.value(), "backend": self.c_back.currentText(),
                        "props": dict(self.cam_overrides), "soft": self._soft_params()}
         s["detector"] = self._det_params()
-        s["kin"] = {"move_thresh": self.sp_move.value(), "size_thresh": self.sp_size.value()}
+        s["kin"] = {"move_thresh": self.sp_move.value(), "size_thresh": self.sp_size.value(),
+                    "drift_thresh": self.sp_drift.value()}
         s["px_per_mm"] = self.sp_pxmm.value()
         s["probe"] = self.probe_tab.plan.to_dict()
         cur = self._cur_stim()
@@ -1287,6 +1365,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._rec_by_run = True
         self._last_progress = time.time()       # the 'no frames' watchdog starts from this run
         self._noprog_warned = True               # armed when the run has really started
+        if self.b_screen.isChecked():
+            self.procs.stim_send("preview", True)
         self.procs.stim_send("run", st.name, p, base, meta)
         self._log("Run %s → %s" % (st.label, os.path.basename(base)))
         self.subtitle.setText("Running: %s" % st.label)
@@ -1548,7 +1628,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sp_off.setEnabled(self.c_thrmode.currentText() == "auto")
         p = self._det_params()
         p.update(show_mask=self.cb_mask.isChecked(), move_thresh=self.sp_move.value(),
-                 size_thresh=self.sp_size.value())
+                 size_thresh=self.sp_size.value(), drift_thresh=self.sp_drift.value(), axes=self.traces.axes)
         self.procs.cam_send("set", p)
         self.traces.px_per_mm = self.sp_pxmm.value()
 
@@ -1558,10 +1638,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _roi_drawn(self, roi):
         self._det_roi = list(roi) if roi else None
+        self.traces.clear()                       # positions from the old region would distort the plots
         self._det_changed()
 
     # ================================================================== messages from the processes
     def _poll(self):
+        self._sync_screen_page()
         wu = getattr(self, "_cam_wait_until", None)
         if wu and self.pending_run and not self.cam_open and time.time() > wu:
             self._log("⚠ The camera did not start - running WITHOUT pupil recording")
@@ -1608,6 +1690,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.c_mon.setCurrentIndex(min(int(cur), len(d) - 1))
         elif kind == "window":
             self.win_info = d
+            if self.b_screen.isChecked():           # the new window needs to know the preview is wanted
+                self.procs.stim_send("preview", bool(d.get("open")))
+                self.screen.set_geometry(self._geom_from_ui())
+                if not d.get("open"):
+                    self.screen.clear("Stimulus window closed")
             if d.get("open"):
                 self.fps = float(d["fps"])
                 self.b_win.setText("Close stimulus window")
@@ -1669,6 +1756,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.warning(self, "VisRig", "The stimulus screen stopped refreshing (%s).%s\n\n"
                                               "Keep the stimulus window on the rig monitor, in fullscreen, and "
                                               "uncovered." % (why, where))
+        elif kind == "preview":
+            self._last_preview = time.time()
+            if self.left_stack.currentIndex() == 1:
+                self.screen.show_frame(d)
         elif kind == "progress":
             self._last_progress = time.time()
             tot = max(1, d["total"])
@@ -1737,13 +1828,17 @@ class MainWindow(QtWidgets.QMainWindow):
             self.r_pos.setText("x %.0f  y %.0f\nconf %.2f" % (r["cx"], r["cy"], r["confidence"]))
         else:
             self.r_diam.setText("–")
-            self.r_pos.setText("not found")
+            self.r_pos.setText("not found\n ")
         mv = k.get("moving", "")
         arrows = {"right": "→", "up-right": "↗", "up": "↑", "up-left": "↖", "left": "←", "down-left": "↙",
                   "down": "↓", "down-right": "↘"}
         if mv in arrows:
             self.r_eye.setText("%s moving %s" % (arrows[mv], mv))
             self.r_eye.setStyleSheet("font-size:16px; font-weight:700; color:%s" % theme.WARN)
+        elif mv.startswith("drift-") and mv[6:] in arrows:
+            sp = math.hypot(k.get("drift_vx", 0.0), k.get("drift_vy", 0.0))
+            self.r_eye.setText("%s drifting %s\n%.1f px/s" % (arrows[mv[6:]], mv[6:], sp))
+            self.r_eye.setStyleSheet("font-size:15px; font-weight:700; color:%s" % theme.ACCENT)
         else:
             self.r_eye.setText({"still": "● still", "lost": "lost / blink"}.get(mv, "–"))
             self.r_eye.setStyleSheet("font-size:16px; font-weight:700; color:%s" % (

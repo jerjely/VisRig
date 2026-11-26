@@ -184,13 +184,42 @@ class ProbeTab(QtWidgets.QWidget):
         f = QtWidgets.QFormLayout(g)
         f.addRow("Entry AP (from bregma)", spin("entry_ap", -9000, 6000, tip="+ anterior"))
         f.addRow("Entry ML", spin("entry_ml", -6000, 6000, tip="+ right"))
-        f.addRow("Brain surface DV at entry", spin("surface_dv", -2000, 8000, tip="below bregma level, + down"))
-        f.addRow("Angle from horizontal", spin("pitch", 0, 90, 1, "°", 1.0, "90 = straight down, as in the spreadsheet"))
+        hs = QtWidgets.QHBoxLayout()
+        hs.addWidget(spin("surface_dv", -2000, 8000, tip="below bregma level, + down"), 1)
+        self.b_surf = button("From atlas", slot=self._surface_from_atlas,
+                             tip="the top of the brain at the entry AP / ML in the Allen atlas")
+        self.b_surf.setEnabled(False)
+        hs.addWidget(self.b_surf)
+        f.addRow("Brain surface DV at entry", hs)
+        f.addRow("Manipulator angle", spin("pitch", 0, 90, 1, "°", 1.0,
+                                           "from horizontal, as set on the manipulator; 90 = straight down"))
+        f.addRow("Head tilt (nose down +)", spin("head_tilt", -45, 45, 1, "°", 1.0,
+                                                 "how much the skull is pitched on the rig: nose down positive, "
+                                                 "nose up negative; 0 = bregma and lambda level"))
+        self.lbl_brain = QtWidgets.QLabel()
+        self.lbl_brain.setToolTip("the probe angle relative to the brain, used for everything below")
+        f.addRow("", self.lbl_brain)
         f.addRow("Direction (top view)", spin("yaw", -360, 360, 1, "°", 5.0,
                                               "which way the tip travels: 0 anterior, 90 right, 180 posterior, 270 left"))
         f.addRow("Shank plane roll", spin("roll", -180, 180, 1, "°", 5.0, "0 = shanks side by side, horizontal"))
-        f.addRow("<b>Distance travelled</b>", spin("distance", 0, 12000, 0, " µm", 10.0,
+        self.c_dist = QtWidgets.QComboBox()
+        self.c_dist.addItems(["distance travelled", "manipulator Z", "manipulator X and Z"])
+        self.c_dist.setCurrentIndex({"distance": 0, "z": 1, "xz": 2}.get(plan.dist_source, 0))
+        self.c_dist.setToolTip("what you read on the manipulator - zero it when the tip touches the brain:\n"
+                               "Z alone is enough, X follows from the manipulator angle; X and Z also checks "
+                               "the angle")
+        self.c_dist.currentIndexChanged.connect(self._dist_mode)
+        f.addRow("Manipulator shows", self.c_dist)
+        f.addRow("Manipulator X", spin("man_x", -20000, 20000, 0, " µm", 10.0,
+                                       "horizontal readout, zeroed at the brain surface"))
+        f.addRow("Manipulator Z", spin("man_z", -20000, 20000, 0, " µm", 10.0,
+                                       "vertical readout, zeroed at the brain surface"))
+        self.lbl_xz = QtWidgets.QLabel()
+        self.lbl_xz.setWordWrap(True)
+        f.addRow("", self.lbl_xz)
+        f.addRow("<b>Distance travelled</b>", spin("distance", 0, 20000, 0, " µm", 10.0,
                                                    "manipulator readout from the brain surface"))
+        self.form_ins = f
         ll.addWidget(g)
         self.lbl_out = QtWidgets.QLabel()
         self.lbl_out.setTextFormat(QtCore.Qt.RichText)
@@ -215,7 +244,14 @@ class ProbeTab(QtWidgets.QWidget):
                                               "e.g. 96 channels per shank = 48 rows x 15 µm = 720 µm"))
         ll.addWidget(g)
         ll.addStretch(1)
-        lay.addWidget(left)
+        sc = QtWidgets.QScrollArea()               # never squeeze the fields: scroll instead
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QtWidgets.QFrame.NoFrame)
+        sc.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        sc.setWidget(left)
+        sc.setMaximumWidth(490)
+        sc.setMinimumWidth(430)
+        lay.addWidget(sc)
         # right: views + atlas + spreadsheet tables
         right = QtWidgets.QWidget()
         rl = QtWidgets.QVBoxLayout(right)
@@ -232,24 +268,13 @@ class ProbeTab(QtWidgets.QWidget):
         self.v_cor, self.v_sag, self.v_top = SliceView("coronal"), SliceView("sagittal"), SliceView("top")
         grid.addWidget(self.v_cor, 0, 0)
         grid.addWidget(self.v_sag, 0, 1)
-        grid.addWidget(self.v_top, 1, 0)
-        self.tbl = QtWidgets.QTableWidget(0, 3)
-        self.tbl.setHorizontalHeaderLabels(["Distance travelled (µm)", "Horizontal (µm)", "Depth (µm)"])
-        self.tbl.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        self.tbl.verticalHeader().setVisible(False)
-        tw = QtWidgets.QWidget()
-        twl = QtWidgets.QVBoxLayout(tw)
-        twl.setContentsMargins(0, 0, 0, 0)
-        tl = QtWidgets.QLabel("Distance calculator (spreadsheet mode 2, at this angle)")
-        tl.setProperty("muted", True)
-        twl.addWidget(tl)
-        twl.addWidget(self.tbl)
-        grid.addWidget(tw, 1, 1)
+        grid.addWidget(self.v_top, 1, 0, 1, 2)
         rl.addLayout(grid, 1)
         lay.addWidget(right, 1)
         self.atlas_progress.connect(lambda n, f: self.lbl_atlas.setText("downloading %s … %d %%" % (n, f * 100)))
         self.atlas_done.connect(self._atlas_loaded)
         self._building = False
+        self._dist_mode()
         if Atlas.available(atlas_dir()):
             QtCore.QTimer.singleShot(500, self._load_atlas)
         self._changed()
@@ -262,7 +287,34 @@ class ProbeTab(QtWidgets.QWidget):
             v = s.value()
             setattr(self.plan, k, int(v) if k == "n_shanks" else v)
         pl = self.plan
+        pl.dist_source = ("distance", "z", "xz")[self.c_dist.currentIndex()]
+        pl.use_xz = pl.dist_source == "xz"
+        if pl.dist_source == "z":
+            d, xh = pl.z_distance()
+            if math.isfinite(d):
+                pl.distance = d
+                self.sp["distance"].blockSignals(True)
+                self.sp["distance"].setValue(d)
+                self.sp["distance"].blockSignals(False)
+                self.lbl_xz.setText("→ %.0f µm along the probe; X should read %.0f µm" % (d, xh))
+            else:
+                self.lbl_xz.setText("the manipulator angle must be above 0°")
+        elif pl.use_xz:
+            d, ang = pl.xz_distance()
+            pl.distance = d
+            self.sp["distance"].blockSignals(True)
+            self.sp["distance"].setValue(d)
+            self.sp["distance"].blockSignals(False)
+            if math.isfinite(ang):
+                bad = abs(ang - pl.pitch) > 3
+                self.lbl_xz.setText("→ %.0f µm along the probe; X/Z imply %.1f°%s" % (
+                    d, ang, (" <span style='color:%s'>- not the %.0f° manipulator angle: check the "
+                             "readouts</span>" % (theme.BAD, pl.pitch)) if bad else " ✓"))
+            else:
+                self.lbl_xz.setText("→ zero X and Z at the brain surface, then read them here")
         sm = pl.summary()
+        bp, by = pl.brain_angles()
+        self.lbl_brain.setText("→ <b>%.1f°</b> to the brain, tip heading %.0f° (top view)" % (bp, by))
         rows = ["<b>Depth below surface %.0f µm</b> &nbsp; horizontal travel %.0f µm" % (
             sm["depth_below_surface"], sm["horizontal_travel"]),
             "Lowest site %.0f µm below the surface" % sm["lowest_site_depth"]]
@@ -271,26 +323,40 @@ class ProbeTab(QtWidgets.QWidget):
             if self.atlas is not None:
                 b, t = pl.span(i)
                 tip_r = self.atlas.label(self.atlas.region_at(*tip))
-                spans = self.atlas.regions_along(b, t)
-                reg = " &nbsp; tip in <b>%s</b>; recorded: %s" % (tip_r, " → ".join(
+                spans = self.atlas.regions_along(t, b)     # from the top of the recorded span to the tip
+                reg = " &nbsp; tip in <b>%s</b>; recorded (top → tip): %s" % (tip_r, " → ".join(
                     "%s (%.0f)" % (lab, hi - lo) for lo, hi, lab in spans))
             rows.append("<span style='color:%s'>■</span> shank %d tip AP %.0f, ML %.0f, DV %.0f%s" % (
                 SHANK_COLORS[i % len(SHANK_COLORS)], i, tip[0], tip[1], tip[2], reg))
+        if self.atlas is not None:
+            sdv = self.atlas.surface_dv(pl.entry_ap, pl.entry_ml)
+            if sdv is not None and abs(sdv - pl.surface_dv) > 150:
+                rows.insert(0, "<span style='color:%s'>⚠ In the atlas the brain surface at this entry is at DV "
+                               "%.0f µm, so your entry is %.0f µm %s it - press <i>From atlas</i> or check the "
+                               "surface DV.</span>" % (theme.BAD, sdv, abs(sdv - pl.surface_dv),
+                                                       "above" if pl.surface_dv < sdv else "below"))
         self.lbl_out.setText("<br>".join(rows))
         for v in (self.v_cor, self.v_sag, self.v_top):
             v.set_data(pl, self.atlas)
-        ds = [0, 500, 1000, 1500, 2000, 2500, pl.distance]
-        tab = ProbePlan.table_mode2(pl.pitch, ds)
-        self.tbl.setRowCount(len(tab))
-        for r, row in enumerate(tab):
-            for c, v in enumerate(row):
-                it = QtWidgets.QTableWidgetItem("%.0f" % v)
-                if r == len(tab) - 1:
-                    f = it.font()
-                    f.setBold(True)
-                    it.setFont(f)
-                self.tbl.setItem(r, c, it)
         self.changed.emit()
+
+    def _surface_from_atlas(self):
+        if self.atlas is None:
+            return
+        dv = self.atlas.surface_dv(self.plan.entry_ap, self.plan.entry_ml)
+        if dv is None:
+            QtWidgets.QMessageBox.warning(self, "Probe", "No brain at this AP / ML in the atlas.")
+            return
+        self.sp["surface_dv"].setValue(dv)
+
+    def _dist_mode(self, *a):
+        mode = self.c_dist.currentIndex()
+        xz = mode > 0
+        self.form_ins.setRowVisible(self.sp["man_x"], mode == 2)
+        self.form_ins.setRowVisible(self.sp["man_z"], xz)
+        self.form_ins.setRowVisible(self.lbl_xz, xz)
+        self.sp["distance"].setEnabled(not xz)          # worked out from X and Z
+        self._changed()
 
     def _to_target(self):
         try:
@@ -302,13 +368,21 @@ class ProbeTab(QtWidgets.QWidget):
         self.sp["distance"].setValue(r["distance"])
         self.sp["entry_ap"].setValue(r["entry_ap"])
         self.sp["entry_ml"].setValue(r["entry_ml"])
+        if self.c_dist.currentIndex() > 0:         # the X / Z to drive to (manipulator frame)
+            p = math.radians(self.plan.pitch)
+            self.sp["man_x"].setValue(r["distance"] * math.cos(p))
+            self.sp["man_z"].setValue(r["distance"] * math.sin(p))
         self._building = False
         self._changed()
 
     def summary_text(self):
-        sm = self.plan.summary()
-        return "%.0f° · %.0f µm travelled → depth %.0f µm" % (self.plan.pitch, self.plan.distance,
-                                                             sm["depth_below_surface"])
+        pl = self.plan
+        sm = pl.summary()
+        ang = "%.0f°" % pl.brain_pitch
+        if abs(pl.head_tilt) > 1e-6:
+            ang += " to the brain (%.0f° manipulator, head %+.0f°)" % (pl.pitch, pl.head_tilt)
+        xz = {"xz": " (X %.0f, Z %.0f)" % (pl.man_x, pl.man_z), "z": " (Z %.0f)" % pl.man_z}.get(pl.dist_source, "")
+        return "%s · %.0f µm travelled%s → depth %.0f µm" % (ang, pl.distance, xz, sm["depth_below_surface"])
 
     def meta(self):
         d = {"plan": self.plan.to_dict(), "summary": self.plan.summary(),
@@ -318,7 +392,7 @@ class ProbeTab(QtWidgets.QWidget):
             for i, tip in enumerate(self.plan.tips()):
                 b, t = self.plan.span(i)
                 d["regions"].append({"shank": i, "tip": self.atlas.label(self.atlas.region_at(*tip)),
-                                     "recorded": self.atlas.regions_along(b, t)})
+                                     "recorded": self.atlas.regions_along(t, b)})
         return d
 
     # ------------------------------------------------------------------ atlas
@@ -350,6 +424,7 @@ class ProbeTab(QtWidgets.QWidget):
         self.atlas = atlas
         self.b_atlas.setText("Atlas loaded")
         self.b_atlas.setEnabled(False)
+        self.b_surf.setEnabled(True)
         self.lbl_atlas.setText("Allen CCF 2017 (25 µm). Bregma at CCF (5400, 332, 5739) µm, no stereotaxic "
                                "scaling - treat regions near borders as approximate.")
         self._changed()
