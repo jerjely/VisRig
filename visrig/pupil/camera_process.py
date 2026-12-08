@@ -364,7 +364,7 @@ class CameraWorker:
         self.fps_t.append(t)
         if len(self.fps_t) > 120:
             self.fps_t = self.fps_t[-120:]
-        self.samples.append((t, res["cx"], res["cy"], res["diameter"], int(res["valid"]), ttl))
+        self.samples.append((t, res["cx"], res["cy"], res["diameter"], int(res["valid"]), ttl, ev))
         if t - self.last_preview > 0.04:
             self.last_preview = t
             h, w = gray.shape

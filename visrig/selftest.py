@@ -124,6 +124,101 @@ def _stimuli(log):
     return path
 
 
+SEARCH_BLOCK = {
+    "block_id": "selftest", "name": "contrast", "iti_s": 0.3, "bg": 0.4,
+    "targets": [{"id": "a", "azi": -20, "ele": 10, "diam": 8}, {"id": "b", "azi": 25, "ele": -5, "diam": 10},
+                {"id": "FIELD", "azi": 2, "ele": 2, "diam": 60}],
+    "trials": [
+        {"dur_s": 0.5, "cells": {"a": {"kind": "steady", "contrast": 0.8, "tf": 0, "color": "blue", "diam": 8},
+                                 "b": {"kind": "blank"}}},
+        {"dur_s": 0.5, "cells": {"a": {"kind": "steady", "contrast": -0.5, "tf": 2, "color": "green", "diam": 6},
+                                 "b": {"kind": "noise", "contrast": 1.0, "size": 20, "n": 8, "seed": 7, "hold": 4}}},
+        {"dur_s": 1.0, "cells": {"a": {"kind": "move", "contrast": 1, "color": "green", "diam": 5, "dir": 30,
+                                       "speed": 40, "travel": 40}, "b": {"kind": "blank"}}},
+        {"dur_s": 0.5, "cells": {"a": {"kind": "steady", "contrast": -0.7, "tf": 0, "color": "gray", "diam": 8},
+                                 "b": {"kind": "move", "contrast": 0.9, "color": "gray", "diam": 6, "dir": 200,
+                                       "speed": 60, "travel": 24}}},
+        {"dur_s": 0.5, "cells": {"FIELD": {"kind": "noise", "contrast": 1.0, "size": 64, "size_y": 36, "n": 32,
+                                           "n_y": 18, "seed": 11, "hold": 4}}},
+        {"dur_s": 0.5, "cells": {"a": {"kind": "blobs", "contrast": 1.0, "size": 12, "px_deg": 0.5, "sigma_deg": 1.5,
+                                       "seed": 21, "hold": 12},
+                                 "b": {"kind": "blobs", "contrast": 0.8, "size": 16, "size_y": 10, "px_deg": 0.5,
+                                       "sigma_deg": 0, "seed": 22, "hold": 12}}}]}
+
+
+def _search(log):
+    """LiveRF stimulus search: every spot of every frame against liverf_probe's reference."""
+    from . import liverf_probe as lp
+    from . import stimuli
+    from .stimuli.base import Context
+    st = stimuli.get("probe")
+    p = st.clean({"block": SEARCH_BLOCK})
+    c = Context(fps=60.0)
+    fr = list(st.frames(p, c))
+    on = st.trial_onsets(p, c)
+    lvl, edges = False, 0
+    for f in fr:
+        if f.ttl != lvl:
+            lvl, edges = f.ttl, edges + 1
+    edges += int(lvl)
+    n = len(SEARCH_BLOCK["trials"])
+    log.check(len(fr) == st.count_frames(p, c) and edges == lp.ttl_edge_count(n) and
+              [i for i, f in enumerate(fr) if isinstance(f.event, dict)] == on and not fr[-1].ttl,
+              "stimulus search: %d frames, %d trials, %d TTL edges (= ttl_edge_count), toggling at trial onsets"
+              % (len(fr), n, edges))
+    tg = {t["id"]: t for t in SEARCH_BLOCK["targets"]}
+    bg = SEARCH_BLOCK["bg"]
+    worst, n_spots = 0.0, 0
+    for j, tr in enumerate(SEARCH_BLOCK["trials"]):
+        for k in range(c.n(tr["dur_s"])):
+            t = k / c.fps
+            exp = []
+            for tid, s in tr["cells"].items():
+                if s["kind"] == "blank":
+                    continue
+                if s["kind"] in ("noise", "blobs"):
+                    pr = [q for q in fr[on[j] + k].prims[1:] if q.kind == "image" and
+                          (q.x, q.y) == (tg[tid]["azi"], tg[tid]["ele"])]
+                    ref = 2 * (lp.noise_patch if s["kind"] == "noise" else lp.blob_patch)(s, t, bg, c.fps) - 1
+                    ok_n = (len(pr) == 1 and not pr[0].smooth and pr[0].w == s["size"] and
+                            pr[0].h == s.get("size_y", s["size"]) and np.asarray(pr[0].image).shape == ref.shape and
+                            (pr[0].x, pr[0].y) == (tg[tid]["azi"], tg[tid]["ele"]) and
+                            float(np.abs(np.asarray(pr[0].image) - ref).max()) < 1e-6)
+                    worst = max(worst, 0.0 if ok_n else 9.0)
+                    n_spots += 1
+                    continue
+                x, y = tg[tid]["azi"], tg[tid]["ele"]
+                if s["kind"] == "move":
+                    if t >= lp.trial_stim_duration(s):
+                        continue
+                    x, y = lp.move_position(s, (x, y), t)
+                exp.append((x, y, s["diam"], tuple(2 * v - 1 for v in lp.gun_levels(s, t, bg, c.fps))))
+            got = [q for q in fr[on[j] + k].prims[1:] if q.kind != "image"]
+            if len(got) != len(exp):
+                worst = 9.0
+                continue
+            for pr, (x, y, d, col) in zip(got, exp):
+                worst = max(worst, abs(pr.x - x), abs(pr.y - y), abs(pr.w - d), *(abs(a - e) for a, e in zip(pr.color, col)))
+                n_spots += 1
+    log.check(worst < 1e-9 and fr[0].prims[0].color == (2 * bg - 1,) * 3,
+              "stimulus search = liverf_probe.gun_levels / move_position / noise_patch (%d spots and checker patches: "
+              "gray, blue, green, flicker, moving, 8 x 8 and 32 x 18 binary noise, blurred and plain blobs; "
+              "neutral grey background)" % n_spots)
+    bad = dict(SEARCH_BLOCK, trials=[dict(SEARCH_BLOCK["trials"][2], dur_s=0.5)])
+    log.check(lp.PROBE_CAP == "probe5", "stimulus search protocol %s (grey background, gray spots, checker noise "
+              "fields, blobs, recorded battery)" % lp.PROBE_CAP)
+    from . import naming
+    rb = dict(SEARCH_BLOCK, record=True, trials=[dict(SEARCH_BLOCK["trials"][0], labels={"a": "pref_step"})])
+    st2 = stimuli.get("pref")
+    fr2 = list(st2.frames(st2.clean({"block": rb}), c))
+    ev2 = [f.event for f in fr2 if isinstance(f.event, dict)]
+    log.check(naming.CODES["pref"] == "PREF" and naming.CODES["probe"] == "SRCH" and len(ev2) == 1 and
+              ev2[0].get("labels") == "a:pref_step",
+              "recorded battery: run code PREF (search runs SRCH), trial labels in the events")
+    log.check(bool(st.check(st.clean({"block": bad}), c)) and bool(st.check(st.clean({}), c)),
+              "stimulus search: malformed blocks refused (moving spot longer than its trial, empty block)")
+
+
 def _probe(log):
     log.w("Probe planner")
     from .probe import ProbePlan
@@ -478,7 +573,8 @@ def _processes(log, frames_path):
         log.note("stimulus window could not open here (%s) - run test skipped" % str(w.get("error", "")).splitlines()[0][:150])
     else:
         log.w("  info  window: %s" % w.get("renderer"))
-        for name, par in (("baden", {"n_repeats": 1, "inner_reps": 1}), ("rfm", {"frames_path": frames_path})):
+        for name, par in (("baden", {"n_repeats": 1, "inner_reps": 1}), ("rfm", {"frames_path": frames_path}),
+                          ("probe", {"block": SEARCH_BLOCK})):
             base = os.path.join(d, name)
             sq.put(("run", name, par, base, {"mouse": "selftest"}))
             r = wait("run_done", 300)
@@ -570,6 +666,7 @@ def run_selftest(out_path):
     log.w("Python %s, %s %s" % (platform.python_version(), platform.system(), platform.machine()))
     try:
         path = _stimuli(log)
+        _search(log)
         _probe(log)
         _sync(log)
         _camsync(log)

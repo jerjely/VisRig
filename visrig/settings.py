@@ -31,6 +31,7 @@ DEFAULTS = {
     "kin": {"move_thresh": 20.0, "size_thresh": 8.0, "drift_thresh": 1.0},
     "px_per_mm": 0.0,
     "probe": {},
+    "liverf": {"enabled": False, "host": "192.168.10.1"},
     "window": {},
 }
 

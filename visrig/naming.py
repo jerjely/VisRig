@@ -3,7 +3,8 @@
     <date>_<genotype>_<area>_<treatment>_<stimulus code><n>     e.g. 2026_07_30_Thy1GCaMP3_WT_SC_C_RFM1
 
 date YYYY_MM_DD; treatment C (control), BW (backwash) or a drug name, left out when empty;
-stimulus codes B (Baden), G (grating), RFM, S (spontaneous), P (SC battery / project_stimulus);
+stimulus codes B (Baden), G (grating), RFM, S (spontaneous), P (SC battery / project_stimulus),
+SRCH (LiveRF stimulus search, one run per block), PREF (LiveRF recorded battery);
 n counts the runs of that stimulus for this animal and treatment: C_B1, C_B2, then PTX_B1 ...
 Each animal's runs go into <data folder>/<date>_<genotype>[_<mouse ID>]/ and n is counted there.
 """
@@ -14,7 +15,8 @@ import os
 import re
 
 CODES = {"baden": "B", "grating": "G", "rfm": "RFM", "spontaneous": "S", "sc_battery": "P",
-         "sync_test": "SYNC", "pupil_only": "PUP"}
+         "sync_test": "SYNC", "pupil_only": "PUP",
+         "probe": "SRCH", "pref": "PREF"}
 
 
 def clean(s):

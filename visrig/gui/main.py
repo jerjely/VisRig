@@ -19,6 +19,7 @@ from ..stimuli.base import Context
 from ..version import __version__
 from . import theme
 from .theme import button
+from .liverf_mixin import LiveRFMixin
 from .widgets import ParamForm, PupilView, ScreenMap, ScreenPreview, Traces, fmt_minutes, set_chip, status_chip
 
 LONG_NAME = "Rig controller for visual Neuropixels recordings"
@@ -76,7 +77,7 @@ class Procs:
                 p.terminate()
 
 
-class MainWindow(QtWidgets.QMainWindow):
+class MainWindow(LiveRFMixin, QtWidgets.QMainWindow):
     def __init__(self, procs: Procs | None = None):
         super().__init__()
         self.s = settings_mod.load()
@@ -182,6 +183,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.c_treat.addItems(["C", "BW", ""])
         self.c_treat.setToolTip("C = control, BW = backwash, or type the name of the drug; empty = left out")
         self.lbl_name = QtWidgets.QLabel()
+        self.lbl_name.setWordWrap(True)     # wraps on narrow screens instead of widening the whole window
         self.lbl_name.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.lbl_name.setToolTip("date_genotype_area_treatment_<B|G|RFM|S|P><n>, n counted per animal and stimulus")
         self.e_dir = QtWidgets.QLineEdit()
@@ -272,6 +274,16 @@ class MainWindow(QtWidgets.QMainWindow):
         hb.addWidget(self.cb_rec)
         hb.addWidget(self.cb_irsync)
         rl.addLayout(hb)
+        ob = QtWidgets.QHBoxLayout()            # own row: one more box in the row above widens the window
+        self.cb_oe = QtWidgets.QCheckBox("Record in Open Ephys")
+        self.cb_oe.setEnabled(False)
+        self.cb_oe.setToolTip("LiveRF not connected - start the Open Ephys recording by hand")
+        self.lbl_oe = QtWidgets.QLabel("")
+        self.lbl_oe.setProperty("muted", True)
+        self.lbl_oe.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+        ob.addWidget(self.cb_oe)
+        ob.addWidget(self.lbl_oe, 1)
+        rl.addLayout(ob)
         self.prog = QtWidgets.QProgressBar()
         self.prog.setRange(0, 1000)
         rl.addWidget(self.prog)
@@ -309,12 +321,13 @@ class MainWindow(QtWidgets.QMainWindow):
                                  tip="show / hide the detection, movement and camera settings below")
         self.b_settings.setCheckable(True)
         top.addWidget(self.b_settings)
-        top.addStretch(1)
         self.lbl_camfps = QtWidgets.QLabel("")
         self.lbl_camfps.setProperty("muted", True)
-        self.lbl_camfps.setMinimumWidth(190)                     # changing text must not shift the bar
+        # takes the space left of the buttons (right-aligned), so changing text never moves the buttons, but
+        # it does not reserve a fixed width either: on a 1280-px screen that made the window wider than the screen
+        self.lbl_camfps.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         self.lbl_camfps.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-        top.addWidget(self.lbl_camfps)
+        top.addWidget(self.lbl_camfps, 1)
         rlay.addLayout(top)
         vs = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self.view = PupilView()
@@ -828,6 +841,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lbl_ser.setProperty("muted", True)
         f.addRow(self.lbl_ser)
         col2.addWidget(g)
+        col2.addWidget(self._lrf_group())
         col2.addWidget(self._camera_group())
         g = QtWidgets.QGroupBox("Wiring and timing")
         gl = QtWidgets.QVBoxLayout(g)
@@ -1063,6 +1077,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.e_notes.setText(se.get("notes", ""))
         self.cb_rec.setChecked(bool(s.get("record_pupil", True)))
         self.cb_irsync.setChecked(bool(s.get("ir_sync", True)))
+        self.cb_oe.setChecked(bool(s.get("oe_record", False)))
         d = s["display"]
         self.c_mode.setCurrentIndex({"fullscreen": 0, "borderless": 1}.get(d.get("mode"), 2))
         self.sp_fps.setValue(float(d.get("assume_fps", 0)))
@@ -1146,6 +1161,33 @@ class MainWindow(QtWidgets.QMainWindow):
                 pass
         else:
             self.resize(1360, 880)
+        self._start_maximized = bool(s.get("window", {}).get("maximized", self.isMaximized()))
+
+    def fit_to_screen(self):
+        """Called once the window is shown. Restoring a maximized window before it is shown sometimes leaves
+        it wider than the screen on Windows (mostly with two monitors of different sizes): the right side is
+        cut off until it is un-maximized and maximized again. Do exactly that, and keep the normal (not
+        maximized) size inside the screen the window is on."""
+        want_max = self._start_maximized or self.isMaximized()
+        if self.isMaximized():
+            self.showNormal()
+        scr = QtWidgets.QWidget.screen(self) or QtWidgets.QApplication.primaryScreen()   # self.screen is the preview
+        if scr is not None:
+            av = scr.availableGeometry()
+            fr = self.frameGeometry()
+            extra_w = max(0, fr.width() - self.width())
+            extra_h = max(0, fr.height() - self.height())
+            w = min(self.width(), av.width() - extra_w)
+            h = min(self.height(), av.height() - extra_h)
+            if (w, h) != (self.width(), self.height()):
+                self.resize(max(w, 400), max(h, 300))
+            fr = self.frameGeometry()
+            x = min(max(fr.x(), av.x()), av.right() - fr.width() + 1)
+            y = min(max(fr.y(), av.y()), av.bottom() - fr.height() + 1)
+            if (x, y) != (fr.x(), fr.y()):
+                self.move(x, y)
+        if want_max:
+            QtCore.QTimer.singleShot(0, self.showMaximized)
 
     def _collect(self):
         s = self.s
@@ -1154,6 +1196,7 @@ class MainWindow(QtWidgets.QMainWindow):
                         "data_dir": self.e_dir.text().strip(), "notes": self.e_notes.text()}
         s["record_pupil"] = self.cb_rec.isChecked()
         s["ir_sync"] = self.cb_irsync.isChecked()
+        s["oe_record"] = self.cb_oe.isChecked()
         s["display"] = {"monitor": self.c_mon.currentIndex() if self.c_mon.count() else s["display"].get("monitor", 1),
                         "mode": ["fullscreen", "borderless", "window"][self.c_mode.currentIndex()],
                         "assume_fps": self.sp_fps.value(), "idle": self.c_idle.currentText()}
@@ -1173,7 +1216,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if cur:
             s["stimulus"] = cur.name
             s.setdefault("stim_params", {})[cur.name] = self.form.values()
-        s["window"] = {"geometry": bytes(self.saveGeometry().toHex()).decode()}
+        s["window"] = {"geometry": bytes(self.saveGeometry().toHex()).decode(), "maximized": self.isMaximized()}
         return s
 
     def closeEvent(self, ev):
@@ -1187,6 +1230,7 @@ class MainWindow(QtWidgets.QMainWindow):
             settings_mod.save(self._collect())
         except Exception as e:
             print("settings not saved:", e)
+        self._lrf_close()
         self.procs.stop()
         ev.accept()
 
@@ -1321,13 +1365,27 @@ class MainWindow(QtWidgets.QMainWindow):
             if r != QtWidgets.QMessageBox.Yes:
                 return
         base = self._out_base(st.name)
-        meta = {"mouse": self.e_mouse.text().strip(), "genotype": self.e_geno.text().strip(),
+        self._launch(st, p, base, self._run_meta(base))
+
+    def _run_meta(self, base):
+        return {"mouse": self.e_mouse.text().strip(), "genotype": self.e_geno.text().strip(),
                 "area": self.e_area.text().strip(), "treatment": self.c_treat.currentText().strip(),
                 "run_name": os.path.basename(base),
                 "notes": self.e_notes.text(), "ir_led": self.ir_on, "camera_recording": False,
                 "pupil_px_per_mm": self.sp_pxmm.value(), "probe": self.probe_tab.meta(),
                 "ir_sync": self.cb_irsync.isChecked() and self.ir_on and self.cb_rec.isChecked() and self.cam_open,
                 "pc_time": datetime.datetime.now().isoformat(timespec="seconds")}
+
+    def _launch(self, st, p, base, meta):
+        """Start a checked run (also used by LiveRF's blocks). If the run is to be recorded in Open Ephys
+        through LiveRF, ask LiveRF first and start only when the recording is running (liverf_mixin)."""
+        if self._oe_wanted(st):
+            self._oe_begin(st, p, base, meta)
+            return
+        self._launch_now(st, p, base, meta)
+
+    def _launch_now(self, st, p, base, meta):
+        """Opens the stimulus window first if needed, then starts the run."""
         self.pending_run = (st, p, base, meta)
         self._set_running(True)
         self.lbl_run.setText("Preparing…")
@@ -1342,6 +1400,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.pending_run:
             return
         st, p, base, meta = self.pending_run
+        self.run_stim = st.name                     # what is (about to be) running, for LiveRF's stop_stimulus
         if self.cb_rec.isChecked() and not self.cam_open \
                 and not getattr(self, "_cam_wait_done", False):
             # start the camera BEFORE the stimulus: opening a USB camera mid-run costs frames, and the
@@ -1367,11 +1426,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self._noprog_warned = True               # armed when the run has really started
         if self.b_screen.isChecked():
             self.procs.stim_send("preview", True)
+        try:
+            self._lrf_run_start(st, p, base, meta)      # before the run command: arrives before the first TTL
+        except Exception as e:
+            self._log("⚠ LiveRF link: %s" % e)
         self.procs.stim_send("run", st.name, p, base, meta)
         self._log("Run %s → %s" % (st.label, os.path.basename(base)))
         self.subtitle.setText("Running: %s" % st.label)
 
     def _stop(self):
+        if self._oe_wait is not None:          # still waiting for the Open Ephys recording: Stop = Cancel
+            self._oe_cancel("cancelled on VisRig")
+            return
         self._cam_wait_done = False
         self._cam_wait_until = None
         if self.pending_run:
@@ -1392,6 +1458,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.subtitle.setText(LONG_NAME)
 
     def _run_done(self, d):
+        try:
+            self._lrf_run_end(d)
+        except Exception as e:
+            self._log("⚠ LiveRF link: %s" % e)
         QtCore.QTimer.singleShot(300, self._update_name)        # the next number
         self._set_running(False)
         if getattr(self, "_rec_by_run", False):
@@ -1644,6 +1714,10 @@ class MainWindow(QtWidgets.QMainWindow):
     # ================================================================== messages from the processes
     def _poll(self):
         self._sync_screen_page()
+        try:
+            self._lrf_poll()
+        except Exception as e:                       # the LiveRF link must never stop the rig
+            self._log("⚠ LiveRF link: %s" % e)
         wu = getattr(self, "_cam_wait_until", None)
         if wu and self.pending_run and not self.cam_open and time.time() > wu:
             self._log("⚠ The camera did not start - running WITHOUT pupil recording")
@@ -1662,6 +1736,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 break
             if m[0] == "frame":
                 self.traces.add(m[1]["samples"])
+                try:
+                    self._lrf_samples(m[1]["samples"])
+                except Exception as e:
+                    self._log("⚠ LiveRF link (eye): %s" % e)
                 last_frame = m[1]
             else:
                 self._cam_msg(m)
@@ -1994,5 +2072,6 @@ def main(argv=None):
     w = MainWindow(procs)
     splash.step("Ready", 1.0)
     w.show()
+    QtCore.QTimer.singleShot(0, w.fit_to_screen)       # re-maximize once shown (see fit_to_screen)
     splash.close()
     return app.exec()

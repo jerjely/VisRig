@@ -409,7 +409,8 @@ class Engine:
                 if self._pv_tex.get(pr.tex) != pr.tex_index:
                     self._pv_tex[pr.tex] = pr.tex_index
                     import numpy as np
-                    small = np.ascontiguousarray(np.asarray(pr.image)[::8, ::8])
+                    a = np.asarray(pr.image)
+                    small = np.ascontiguousarray(a[::8, ::8] if a.shape[1] > 128 else a)   # small patches as they are
                 else:
                     small = None                    # unchanged: the GUI keeps the last one
                 prims.append(dataclasses.replace(pr, image=small, next_image=None))

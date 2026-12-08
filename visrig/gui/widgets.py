@@ -643,7 +643,9 @@ class Traces(QtWidgets.QWidget):
         kl = QtWidgets.QHBoxLayout()
         kl.setSpacing(10)
         self.key = QtWidgets.QLabel(self._key_html("px"))
-        kl.addWidget(self.key)
+        self.key.setWordWrap(True)          # wraps on narrow screens instead of widening the whole window
+        self.key.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Minimum)
+        kl.addWidget(self.key, 1)
         # which eye movement is shown AND measured: x = left / right (default), y = up / down, or both
         self.axes = "x"
         self.ax_btns = {}
@@ -670,8 +672,7 @@ class Traces(QtWidgets.QWidget):
                                  "looks much smaller (eyelid, motion blur) - display only, the recording keeps all")
         self.cb_blink.toggled.connect(lambda *_: self.refresh())
         kl.addWidget(self.cb_blink)
-        kl.addStretch(1)
-        lay.addLayout(kl)
+        lay.addLayout(kl)                   # the legend (stretch 1) takes the free space and wraps if it must
         self.glw = pg.GraphicsLayoutWidget()
         lay.addWidget(self.glw)
         self.p_d = self.glw.addPlot(row=0, col=0)
