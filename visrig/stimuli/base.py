@@ -21,7 +21,7 @@ END = "end"          # Frame.event value that closes the current event without o
 class Prim:
     """One shape. Colours are PsychoPy rgb (-1 black, 0 grey, +1 white).
 
-    kind:  fill | rect | ellipse | grating | image
+    kind:  fill | rect | ellipse | grating | image | dots
     space: deg (stimulus degrees; linear or spherical depending on the rig) | pix | norm
     Positions are centre-based, x right, y up; ori in degrees clockwise (PsychoPy)."""
     kind: str
@@ -41,6 +41,7 @@ class Prim:
     next_image: object = None   # image coming next: uploaded in advance, while this frame is on screen
     next_index: int = -1
     smooth: bool = True      # image: linear (True, PsychoPy default) or nearest-pixel sampling
+    extra: object = None     # dots: dict made by dots() below
 
 
 @dataclass(slots=True)
@@ -186,6 +187,24 @@ def fill(lum):
 
 def circle(x, y, d, color):
     return Prim("ellipse", x, y, d, d, 0.0, color)
+
+
+def dots(dot_deg, density=0.9, contrast=1.0, seed=0, offset=(0.0, 0.0), mask=None, show="all",
+         color=(1.0, 1.0, 1.0)):
+    """A field of random light and dark dots covering the whole screen, drawn by the GPU (render.py).
+
+    Dots sit at random places (several may overlap) and each is drawn whole or not at all. `density` is the
+    mean number of dots per square of one dot width (at most 2). The same seed always gives the same field;
+    `offset` (deg) slides the whole field. With mask = (x, y, radius) in degrees, show = "inside" draws only
+    the dots whose centre is inside that disc and show = "outside" only the others - two such layers, one
+    with each, look exactly like one field as long as nothing moves."""
+    slots = 4
+    prob = clamp(float(density) / slots, 0.0, 0.5)
+    mode = {"all": 0, "inside": 1, "outside": 2}[show] if mask is not None else 0
+    m = (float(mask[0]), float(mask[1]), float(mask[2]), mode) if mode else (0.0, 0.0, 0.0, 0)
+    return Prim("dots", float(offset[0]), float(offset[1]), float(dot_deg), float(dot_deg), 0.0, color,
+                contrast=float(contrast),
+                extra={"slots": slots, "prob": prob, "seed": int(seed) & 0x7FFFFFFF, "mask": m})
 
 
 def clamp(v, lo, hi):

@@ -52,7 +52,8 @@ def _stimuli(log):
     from .stimuli.base import END, Context
     log.w("Stimuli")
     c = Context(fps=60.0, width_px=1600, height_px=900, ppd=9.41)
-    expect = {"baden": 21000, "grating": 86401, "sc_battery": 35681, "spontaneous": 36001, "sync_test": 3600}
+    expect = {"baden": 21000, "grating": 86401, "sc_battery": 35681, "spontaneous": 36001, "sync_test": 3600,
+              "motion_object": 57961}
     for name, n_exp in expect.items():
         st = stimuli.get(name)
         n = st.count_frames(st.clean({}), c)
@@ -97,6 +98,8 @@ def _stimuli(log):
     log.check(abs(dur.get("SMALL_MOVE", 0) - 4.0) < 1e-9 and abs(dur.get("BLINK_BLACK", 0) - 0.5) < 1e-9 and
               abs(dur.get("LOOM_WHITE_OFFSET", 0) - 2.0) < 1e-9 and abs(dur.get("SMALL_MOVE_SPEED", 0) - 2.0) < 1e-9,
               "SC battery: sweep 4 s, blink 0.5 s, loom 2 s, 50 deg/s sweep 2 s, TTL only while on")
+    _motion_object(log, c)
+    _run_files(log)
     # RFM from a temporary stack
     d = tempfile.mkdtemp(prefix="visrig_st_")
     path = os.path.join(d, "frames.npy")
@@ -299,6 +302,126 @@ def _camsync(log):
               "IR blink dips found, camera delay %.0f-%.0f ms (true 60 ms + up to one frame)" % (min(ds), max(ds)))
 
 
+def _run_files(log):
+    """Run files to LiveRF (run_files.py): a run's files arrive checked in the recording's folder, the next
+    number's files and unrecorded runs stay, a changed file is not replaced, sending waits while busy."""
+    import json
+    import shutil
+    from . import run_files as rf
+    src, dst = tempfile.mkdtemp(prefix="visrig_rf_"), tempfile.mkdtemp(prefix="visrig_oe_")
+    run = "2026_12_16_X_SC_C_RFM1"
+    base = os.path.join(src, run)
+    with open(base + ".avi", "wb") as f:
+        f.write(os.urandom(2_500_000))
+    for suf, txt in (("_pupil.csv", "t\n0\n"), ("_frames.csv", "f\n0\n"), ("0_pupil.csv", "RFM10"),
+                     ("_run.json", json.dumps({"meta": {"open_ephys": {"recorded": True}}}))):
+        with open(base + suf, "w") as f:
+            f.write(txt)
+    with open(os.path.join(src, run.replace("RFM1", "B2") + "_run.json"), "w") as f:
+        json.dump({"meta": {"open_ephys": {"recorded": False}}}, f)
+    rec = os.path.join(dst, "NONE%sNONE" % run)
+    os.makedirs(rec)
+    busy = [True]
+    rx = snd = None
+    try:
+        rx = rf.Receiver(lambda r: rec if r == run else None, lambda t: None, port=47691)
+        if rx.sock is None:
+            log.note("run files: TCP port 47691 is in use here - transfer not tested")
+            return
+        snd = rf.Sender("127.0.0.1", 47691, busy=lambda: busy[0], retries=0)
+        unsent = rf.unsent_recorded_runs(src)
+        snd.add(run, base)
+        time.sleep(1.0)
+        waited = not os.path.isdir(os.path.join(rec, "VisRig"))
+        busy[0] = False
+
+        def result():
+            t0 = time.time()
+            while time.time() - t0 < 20:
+                for e in snd.events():
+                    if e[0] == "run":
+                        return e
+                time.sleep(0.05)
+            return ("run", run, False, {"reason": "no answer"})
+        e1 = result()
+        there = sorted(os.listdir(os.path.join(rec, "VisRig"))) if os.path.isdir(os.path.join(rec, "VisRig")) else []
+        same = all(rf.sha256_file(os.path.join(src, n)) == rf.sha256_file(os.path.join(rec, "VisRig", n)) for n in there)
+        marker = os.path.exists(base + rf.SENT_SUFFIX) and not rf.unsent_recorded_runs(src)
+        with open(base + "_frames.csv", "w") as f:
+            f.write("changed")
+        snd.add(run, base)
+        e2 = result()
+        kept = open(os.path.join(rec, "VisRig", run + "_frames.csv")).read() == "f\n0\n" if there else False
+        log.check(unsent == [(run, base)] and waited and e1[2] and same and marker
+                  and there == [run + ".avi", run + "_frames.csv", run + "_pupil.csv", run + "_run.json"]
+                  and not e2[2] and kept and os.path.exists(base + ".avi"),
+                  "Run files to LiveRF: video and logs of a recorded run arrive with matching checksums in "
+                  "<recording>/VisRig, wait while a stimulus plays, RFM10 and unrecorded runs stay, an existing "
+                  "file is not replaced, VisRig keeps its copies%s" % ("" if e1[2] else " (%s)" % e1[3].get("reason")))
+    finally:
+        for o in (snd, rx):
+            if o is not None:
+                o.close()
+        shutil.rmtree(src, ignore_errors=True)
+        shutil.rmtree(dst, ignore_errors=True)
+
+
+def _motion_object(log, c):
+    """Motion-defined object: trial list, timing, and that a still frame gives the patch away by nothing."""
+    from . import stimuli
+    from .geometry import Geometry
+    from .render import dot_table, reference_image
+    from .stimuli.base import END
+    m = stimuli.get("motion_object")
+    p = m.clean({"n_reps": 2, "speeds": "30, 60", "directions": "0, 90, 180, 270"})
+    fr = list(m.frames(p, c))
+    on = [(i, f.event) for i, f in enumerate(fr) if isinstance(f.event, dict)]
+    off = [i for i, f in enumerate(fr) if f.event == END]
+    durs = {(e["speed"], b - a) for (a, e), b in zip(on, off)}
+    per_rep = [sorted((e["condition"], e["direction"], e["speed"]) for _, e in on if e["repeat"] == r) for r in (0, 1)]
+    ttl = np.array([f.ttl for f in fr])
+    moving = np.zeros(len(fr), bool)
+    for (a, _), b in zip(on, off):
+        moving[a:b] = True
+    log.check(len(fr) == m.count_frames(p, c) and len(on) == len(off) == 64 and per_rep[0] == per_rep[1]
+              and len(set(per_rep[0])) == 32 and durs == {(30.0, 120), (60.0, 60)} and bool((ttl == moving).all()),
+              "Motion object: 4 conditions x 4 directions x 2 speeds x 2 repeats = 64 trials, 60 deg path takes "
+              "2 s at 30 deg/s and 1 s at 60 deg/s, TTL high exactly while something moves")
+    a, e = next((a, e) for a, e in on if e["condition"] == "OBJECT")
+    mid = fr[a + (off[[x[0] for x in on].index(a)] - a) // 2]
+    patch = mid.prims[1]
+    crossed = abs(patch.x - p["azi"]) < 0.6 and abs(patch.y - p["ele"]) < 0.6
+    same = all(np.array_equal(dot_table(fr[a + j].prims[1], -8, 8, -8, 8)[2], dot_table(patch, -8, 8, -8, 8)[2])
+               for j in (0, 1, 30))
+    still_before = fr[a - 1].prims == fr[a].prims and not fr[a - 1].ttl
+    log.check(crossed and same and still_before,
+              "Motion object: the patch is at the path centre mid-trial, keeps the same dots all the way, and "
+              "waits unseen at its start before the trial (first moving frame = last still frame)")
+    # coverage and light / dark balance inside the patch against the rest of the screen, over many dot fields
+    g = Geometry(width_px=320, height_px=180, width_cm=43.0, distance_cm=16.0)
+    xs = (np.arange(320) + 0.5 - 160) / g.ppd
+    ys = ((np.arange(180)[::-1] + 0.5) - 90) / g.ppd
+    X, Y = np.meshgrid(xs, ys)
+    acc = np.zeros((2, 3))
+    for seed in range(24):
+        f = next(f for f in m.frames(m.clean({"lead": 0, "n_reps": 1, "cond_opposite": False, "cond_field": False,
+                                              "cond_lum": False, "travel": 0.001, "speeds": "30",
+                                              "directions": "0", "azi": 0, "ele": 0, "diameter": 30}),
+                                     type(c)(fps=60.0, width_px=320, height_px=180, ppd=g.ppd, seed=seed))
+                 if len(f.prims) == 2)
+        im = reference_image(f, g, (320, 180))[:, :, 0].astype(int)
+        inside = (X - f.prims[1].x) ** 2 + (Y - f.prims[1].y) ** 2 < 14.0 ** 2
+        ring = ~inside
+        for j, mk in enumerate((inside, ring)):
+            acc[j] += [(im[mk] > 200).sum(), (im[mk] < 50).sum(), mk.sum()]
+    cov = (acc[:, 0] + acc[:, 1]) / acc[:, 2]
+    light = acc[:, 0] / (acc[:, 0] + acc[:, 1])
+    log.check(abs(cov[0] - cov[1]) < 0.02 and abs(light[0] - light[1]) < 0.03 and 0.4 < cov[1] < 0.65,
+              "Motion object: a still frame does not show the patch - dots cover %.1f %% inside and %.1f %% outside, "
+              "light dots %.1f %% and %.1f %% (24 dot fields)" % (100 * cov[0], 100 * cov[1], 100 * light[0],
+                                                               100 * light[1]))
+
+
 def _render(log):
     log.w("Shader")
     from .geometry import Geometry
@@ -319,6 +442,7 @@ def _render(log):
             return
         refs = [reference_image(f, g, (400, 225)) for f in frames]
         bad = [float((np.abs(o.astype(int) - r.astype(int)).max(axis=2) > 2).mean()) for o, r in zip(out, refs)]
+        _dots_shader(log, g, mode)
         worst = max(bad)
         msg = "shader = numpy reference, %s degrees (%s, mismatch %.5f)" % (mode, name, worst)
         if worst >= 1e-3:
@@ -329,6 +453,41 @@ def _render(log):
         else:
             log.check(worst < 1e-3, msg)
     _rfm_upload_ahead(log)
+
+
+def _dots_shader(log, g, mode):
+    """The dot field on the GPU against numpy. Half of all pixels are on a dot edge, where single-precision
+    angles may put a pixel on the other side, so pixels away from every edge must agree and edge pixels almost
+    all."""
+    import cv2
+    from .render import offscreen, reference_image
+    from .stimuli.base import Frame, circle, dots
+    msk = (12.0, -6.0, 15.0)
+    frames = [Frame((dots(4.0, 0.9, 1.0, 11, (3.3, -1.7)),), False, None),
+              Frame((dots(4.0, 0.9, 1.0, 11, (-40.2, 7.9), msk, "outside"), dots(4.0, 0.9, 1.0, 5, msk[:2], msk, "inside")),
+                    True, True),
+              Frame((dots(6.0, 0.4, 0.5, 3), circle(12.0, -6.0, 30.0, (-1, -1, -1))), True, True)]
+    try:
+        out, name = offscreen(frames, g, (400, 225))
+    except Exception as e:
+        log.check(False, "dot-field shader, %s degrees: %s" % (mode, str(e).splitlines()[0][:200]))
+        return
+    refs = [reference_image(f, g, (400, 225)) for f in frames]
+    k = np.ones((3, 3), np.uint8)
+    inner = edge = 0.0
+    for o, r in zip(out, refs):
+        bad = np.abs(o.astype(int) - r.astype(int)).max(axis=2) > 2
+        on_edge = cv2.dilate(r[:, :, 0], k) != cv2.erode(r[:, :, 0], k)
+        inner = max(inner, float((bad & ~on_edge).mean()))
+        edge = max(edge, float(bad.mean()))
+    ok = inner < 1e-4 and edge < 0.02
+    if not ok:
+        _save_compare(log, "dots_%s" % mode, out, refs, [edge] * len(out))
+    if not ok and "software renderer" in name.lower() and "apple" in name.lower():
+        log.note("dot-field shader, %s degrees: Apple's software OpenGL - checked on real GPUs only" % mode)
+    else:
+        log.check(ok, "dot-field shader = numpy reference, %s degrees (%s; mismatch away from dot edges %.5f, "
+                      "on edges %.4f)" % (mode, name, inner, edge))
 
 
 def _save_compare(log, tag, out, refs, bad):

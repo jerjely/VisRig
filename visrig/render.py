@@ -92,6 +92,88 @@ void main() {
 
 KINDS = {"fill": 0, "rect": 1, "ellipse": 2, "grating": 3, "image": 4}
 
+# Random-dot field (Prim kind "dots", see stimuli/base.py dots()). Its own program, compiled the first
+# time a dot field is drawn, so the other stimuli never depend on it.
+# Space is cut into square cells as wide as one dot. Every cell has u_slots possible dots; a hash of
+# (cell, slot, seed) says whether the dot exists, where in the cell its centre is, its polarity and its
+# priority (which dot is on top where two overlap). A dot reaches at most half a cell beyond its own, so
+# each pixel checks its cell and the three neighbours on its side. reference_dots() below does the same
+# in numpy with the same integer hash.
+DOTS_FRAG = """
+#version 330
+uniform vec2 u_res;
+uniform int u_space;
+uniform float u_ppd;
+uniform vec3 u_eye;
+uniform vec2 u_offset;     // field offset (deg)
+uniform float u_cell;      // cell size = dot diameter (deg)
+uniform float u_prob;      // probability that a slot holds a dot
+uniform int u_slots;
+uniform uint u_seed;
+uniform vec3 u_mask;       // disc centre (relative to the field offset) and radius, deg
+uniform int u_maskmode;    // 0 all dots, 1 centre inside the disc, 2 centre outside
+uniform vec3 u_color;
+uniform float u_contrast;
+out vec4 frag;
+
+uint pcg(uint v) {
+    uint s = v * 747796405u + 2891336453u;
+    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+void main() {
+    vec2 pix = gl_FragCoord.xy - 0.5 * u_res;
+    vec2 p;
+    if (u_space == 0) {
+        p = pix;
+    } else if (u_space == 3) {
+        p = pix / (0.5 * u_res);
+    } else if (u_space == 1) {
+        p = pix / u_ppd;
+    } else {
+        vec3 v = vec3(pix.x - u_eye.x, pix.y - u_eye.y, u_eye.z);
+        p = vec2(degrees(atan(v.x, v.z)), degrees(asin(v.y / length(v))));
+    }
+    vec2 q = (p - u_offset) / u_cell;
+    vec2 f = floor(q);
+    ivec2 c0 = ivec2(f);
+    vec2 u = q - f;
+    ivec2 side = ivec2(u.x < 0.5 ? -1 : 1, u.y < 0.5 ? -1 : 1);
+    vec2 mc = u_mask.xy / u_cell;
+    float mr = u_mask.z / u_cell;
+    int best = -1;
+    uint pol = 0u;
+    for (int a = 0; a < 2; a++) {
+        for (int b = 0; b < 2; b++) {
+            ivec2 c = c0 + ivec2(a * side.x, b * side.y);
+            uint hc = pcg(uint(c.x) + pcg(uint(c.y) + u_seed));
+            for (int k = 0; k < 8; k++) {
+                if (k >= u_slots) break;
+                uint r1 = pcg(hc + uint(k));
+                if (float(r1 >> 8u) * (1.0 / 16777216.0) >= u_prob) continue;
+                uint rx = pcg(r1);
+                uint ry = pcg(rx);
+                uint r4 = pcg(ry);
+                vec2 ctr = vec2(c) + vec2(float(rx >> 8u), float(ry >> 8u)) * (1.0 / 16777216.0);
+                if (u_maskmode != 0) {
+                    vec2 w = ctr - mc;
+                    bool inside = dot(w, w) < mr * mr;
+                    if ((u_maskmode == 1) != inside) continue;
+                }
+                vec2 d = q - ctr;
+                if (dot(d, d) > 0.25) continue;
+                int pr = int(r4 >> 1u);
+                if (pr > best) { best = pr; pol = r4 & 1u; }
+            }
+        }
+    }
+    if (best < 0) discard;
+    vec3 rgb = u_color * (pol == 1u ? u_contrast : -u_contrast);
+    frag = vec4(clamp((rgb + 1.0) * 0.5, 0.0, 1.0), 1.0);
+}
+"""
+
 
 class Renderer:
     def __init__(self, ctx, size, geom: Geometry):
@@ -104,6 +186,7 @@ class Renderer:
         vbo = ctx.buffer(np.array([-1, -1, 3, -1, -1, 3], dtype="f4").tobytes())
         self.vao = ctx.vertex_array(self.prog, [(vbo, "2f", "in_pos")])
         self.textures = {}         # name -> [texture, shape, index, smooth]
+        self._dots = None          # (program, vertex array, uniforms) of the dot field, made on first use
         self._u = {k: self.prog[k] for k in ("u_res", "u_kind", "u_space", "u_ppd", "u_eye", "u_center",
                                              "u_size", "u_ori", "u_color", "u_sf", "u_phase", "u_contrast",
                                              "u_texmap") if k in self.prog}
@@ -122,6 +205,8 @@ class Renderer:
         self._set("u_ppd", self._ppd)
         self._set("u_eye", g.eye_px())
         self.pd = g.pd_px()
+        if self._dots is not None:
+            self._dots_geometry()
 
     def _set(self, k, v):
         u = self._u.get(k)
@@ -184,7 +269,41 @@ class Renderer:
             if pr.next_index not in rec["idx"]:
                 self._upload(rec, 1 - rec["cur"], pr.next_image, pr.next_index)
 
+    def _dots_geometry(self):
+        u = self._dots[2]
+        for k, v in (("u_res", self.size), ("u_ppd", self._ppd), ("u_eye", self.g.eye_px())):
+            if k in u:
+                u[k].value = v
+
+    def draw_dots(self, pr):
+        if self._dots is None:
+            try:
+                prog = self.ctx.program(vertex_shader=VERT, fragment_shader=DOTS_FRAG)
+            except Exception as e:
+                raise RuntimeError("this graphics card could not build the dot-field shader: %s" % e)
+            vbo = self.ctx.buffer(np.array([-1, -1, 3, -1, -1, 3], dtype="f4").tobytes())
+            vao = self.ctx.vertex_array(prog, [(vbo, "2f", "in_pos")])
+            names = ("u_res", "u_space", "u_ppd", "u_eye", "u_offset", "u_cell", "u_prob", "u_slots", "u_seed",
+                     "u_mask", "u_maskmode", "u_color", "u_contrast")
+            self._dots = (prog, vao, {k: prog[k] for k in names if k in prog})
+            self._dots_geometry()
+        prog, vao, u = self._dots
+        e = pr.extra or {}
+        mx, my, mr, mode = e.get("mask") or (0.0, 0.0, 0.0, 0)
+        vals = {"u_space": self._space(pr.space), "u_offset": (float(pr.x), float(pr.y)),
+                "u_cell": float(max(pr.w, 1e-6)), "u_prob": float(e.get("prob", 0.2)),
+                "u_slots": int(e.get("slots", 4)), "u_seed": int(e.get("seed", 0)),
+                "u_mask": (float(mx) - float(pr.x), float(my) - float(pr.y), float(mr)), "u_maskmode": int(mode),
+                "u_color": tuple(float(c) for c in pr.color), "u_contrast": float(pr.contrast)}
+        for k, v in vals.items():
+            if k in u:
+                u[k].value = v
+        vao.render(self.mgl.TRIANGLES, vertices=3)
+
     def draw_prim(self, pr):
+        if pr.kind == "dots":
+            self.draw_dots(pr)
+            return
         kind = KINDS[pr.kind]
         self._set("u_kind", kind)
         if kind:
@@ -228,6 +347,61 @@ class Renderer:
 
 
 # ---------------------------------------------------------------------- numpy reference (self-test)
+def _pcg(v):
+    """The shader's integer hash on uint32 arrays (wraps like GLSL)."""
+    s = v * np.uint32(747796405) + np.uint32(2891336453)
+    w = ((s >> ((s >> np.uint32(28)) + np.uint32(4))) ^ s) * np.uint32(277803737)
+    return (w >> np.uint32(22)) ^ w
+
+
+def dot_table(pr, x0, x1, y0, y1):
+    """Every dot of a "dots" Prim in the cells x0..x1, y0..y1: centre x, centre y (in cells, before the
+    offset) and key (priority * 2 + polarity, or -1 where there is no dot to draw), each (rows, cols, slots)."""
+    e = pr.extra or {}
+    slots, prob, seed = int(e.get("slots", 4)), float(e.get("prob", 0.2)), int(e.get("seed", 0))
+    mx, my, mr, mode = e.get("mask") or (0.0, 0.0, 0.0, 0)
+    cell = float(max(pr.w, 1e-6))
+    cx = np.arange(x0, x1 + 1, dtype=np.int64)
+    cy = np.arange(y0, y1 + 1, dtype=np.int64)
+    with np.errstate(over="ignore"):
+        hy = _pcg(cy.astype(np.uint32) + np.uint32(seed))
+        hc = _pcg(cx.astype(np.uint32)[None, :] + hy[:, None])
+        r1 = _pcg(hc[:, :, None] + np.arange(slots, dtype=np.uint32)[None, None, :])
+        rx = _pcg(r1)
+        ry = _pcg(rx)
+        r4 = _pcg(ry)
+    present = (r1 >> np.uint32(8)).astype(np.float64) / 16777216.0 < np.float32(prob)
+    tx = cx[None, :, None] + (rx >> np.uint32(8)).astype(np.float64) / 16777216.0
+    ty = cy[:, None, None] + (ry >> np.uint32(8)).astype(np.float64) / 16777216.0
+    if mode:
+        mcx, mcy = (float(mx) - float(pr.x)) / cell, (float(my) - float(pr.y)) / cell
+        inside = (tx - mcx) ** 2 + (ty - mcy) ** 2 < (float(mr) / cell) ** 2
+        present &= inside if int(mode) == 1 else ~inside
+    key = np.where(present, r4.astype(np.int64), -1)
+    return tx, ty, key
+
+
+def reference_dots(pr, PX, PY):
+    """(drawn, value) per pixel for a "dots" Prim: value is +contrast or -contrast where a dot is on top."""
+    cell = float(max(pr.w, 1e-6))
+    qx, qy = (PX - pr.x) / cell, (PY - pr.y) / cell
+    fx, fy = np.floor(qx), np.floor(qy)
+    cx, cy = fx.astype(np.int64), fy.astype(np.int64)
+    sx = np.where(qx - fx < 0.5, -1, 1)
+    sy = np.where(qy - fy < 0.5, -1, 1)
+    x0, y0 = int(cx.min()) - 1, int(cy.min()) - 1
+    tx, ty, key = dot_table(pr, x0, int(cx.max()) + 1, y0, int(cy.max()) + 1)
+    best = np.full(PX.shape, -1, np.int64)
+    for a in (0, 1):
+        for b in (0, 1):
+            ix, iy = cx + a * sx - x0, cy + b * sy - y0
+            for k in range(key.shape[2]):
+                kk = key[iy, ix, k]
+                hit = (kk >= 0) & ((qx - tx[iy, ix, k]) ** 2 + (qy - ty[iy, ix, k]) ** 2 <= 0.25)
+                best = np.where(hit & ((kk >> 1) > (best >> 1)), kk, best)
+    return best >= 0, np.where(best & 1, 1.0, -1.0) * float(pr.contrast)
+
+
 def reference_image(frame, geom: Geometry, size):
     """The same image computed with numpy, for checking the shader (uint8 RGB, row 0 = top)."""
     W, H = size
@@ -265,6 +439,10 @@ def reference_image(frame, geom: Geometry, size):
                 ang = np.degrees(np.arccos(np.clip((vx * c[0] + vy * c[1] + vz * c[2]) / n, -1, 1)))
                 img[ang <= pr.w / 2] = col
                 continue
+        if pr.kind == "dots":
+            m, v = reference_dots(pr, PX, PY)
+            img[m] = (v[..., None] * col)[m]
+            continue
         th = math.radians(pr.ori)
         dx, dy = PX - pr.x, PY - pr.y
         lx = math.cos(th) * dx - math.sin(th) * dy

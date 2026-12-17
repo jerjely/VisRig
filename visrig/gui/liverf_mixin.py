@@ -40,13 +40,15 @@ from PySide6 import QtWidgets
 
 from PySide6 import QtCore, QtWidgets
 
-from .. import liverf_probe
+from .. import liverf_probe, run_files
 from ..liverf_link import LIVERF_PORT, VISRIG_PORT, Link, frame_crc
 
 LINK_FIELDS = ("app", "proto", "seq", "type", "t", "_from")
 REMOTE_CAP = "remote_rfm"
 REMOTE_STIMULI = ("rfm",)    # what LiveRF may start with play_stimulus
 OE_CAP = "oe_record"
+FILES_CAP = "run_files"      # LiveRF takes a recorded run's files (run_files.py)
+FILES_DELAY_S = 3.0          # after the run: the camera closes its video, the IR-sync check writes its file
 OE_TIMEOUT_S = 60.0          # no record_ready in this time = could not start (spec)
 
 
@@ -68,11 +70,35 @@ class LiveRFMixin:
         self.lbl_lrf.setProperty("muted", True)
         self.lbl_lrf.setWordWrap(True)
         f.addRow(self.lbl_lrf)
-        t = QtWidgets.QLabel("UDP ports %d (LiveRF) and %d (VisRig) - allow them in Windows Firewall on both PCs."
-                             % (LIVERF_PORT, VISRIG_PORT))
+        self.cb_files = QtWidgets.QCheckBox("After a run recorded in Open Ephys, send its files to LiveRF "
+                                            "(eye video, pupil and stimulus logs)")
+        self.cb_files.setChecked(bool(c.get("send_files", True)))
+        self.cb_files.setToolTip("LiveRF puts them in a folder inside that run's Open Ephys recording, so a recording and "
+                                 "its video stay together.\nThe files also stay here. Sending waits while a stimulus is "
+                                 "playing. Runs that were not recorded are not sent.")
+        self.cb_files.toggled.connect(lambda *_: self._lrf_apply())
+        f.addRow(self.cb_files)
+        hb = QtWidgets.QHBoxLayout()
+        self.b_files = QtWidgets.QPushButton("Send unsent recorded runs")
+        self.b_files.setToolTip("looks in today's data folder for runs recorded through LiveRF whose files have not "
+                                "arrived there yet (no _sent.json) and sends them")
+        self.b_files.clicked.connect(self._files_send_unsent)
+        hb.addWidget(self.b_files)
+        self.lbl_files = QtWidgets.QLabel("")
+        self.lbl_files.setProperty("muted", True)
+        self.lbl_files.setWordWrap(True)
+        hb.addWidget(self.lbl_files, 1)
+        f.addRow(hb)
+        t = QtWidgets.QLabel("UDP ports %d (LiveRF) and %d (VisRig) - allow them in Windows Firewall on both PCs; "
+                             "run files go to TCP port %d on the LiveRF PC."
+                             % (LIVERF_PORT, VISRIG_PORT, run_files.PORT))
         t.setProperty("muted", True)
         t.setWordWrap(True)
         f.addRow(t)
+        self._files = None              # run_files.Sender, made when the first run is sent
+        self._files_port = run_files.PORT
+        self._files_recorded = set()    # runs LiveRF started an Open Ephys recording for
+        self._files_wait = []           # finished runs waiting FILES_DELAY_S: [run name, base, time]
         self.lrf = None
         self._lrf_hello = 0.0
         self._lrf_rfm_cache = {}
@@ -87,7 +113,7 @@ class LiveRFMixin:
     def _lrf_apply(self):
         on = self.cb_lrf.isChecked()
         host = self.e_lrf.text().strip() or "127.0.0.1"
-        self.s["liverf"] = {"enabled": on, "host": host}
+        self.s["liverf"] = {"enabled": on, "host": host, "send_files": self.cb_files.isChecked()}
         if not on:
             if self.lrf is not None:
                 self.lrf.close()
@@ -162,6 +188,10 @@ class LiveRFMixin:
             t = m.get("type")
             if t == "hello":
                 self._lrf_peer_caps = set(m.get("caps") or [])
+                try:
+                    self._files_port = int(m.get("run_files_port") or run_files.PORT)
+                except (TypeError, ValueError):
+                    self._files_port = run_files.PORT
             elif t == "record_ready":
                 self._oe_ready(m)
             elif t == "set_spot":
@@ -176,6 +206,7 @@ class LiveRFMixin:
                 self._lrf_stop_stimulus(m)
             elif t == "_undelivered":
                 self._log("⚠ LiveRF did not confirm a message - is LiveRF running at %s?" % self.lrf.peer[0])
+        self._files_poll(now)
         w = self._oe_wait
         if w is not None and not w["asking"] and now - w["t0"] > OE_TIMEOUT_S:
             self._oe_failed("no answer from LiveRF within %d s" % OE_TIMEOUT_S)
@@ -236,6 +267,8 @@ class LiveRFMixin:
         meta["open_ephys"] = {"recorded": True, "already": bool(m.get("already")), "padded_s": m.get("padded_s"),
                               "run_name": w["run_name"]}
         self._oe_end_wait()
+        if not m.get("already"):
+            self._files_recorded.add(w["run_name"])
         if m.get("already"):
             self.lbl_oe.setText("Open Ephys was already recording - this run goes into that recording")
             self._log("Open Ephys: already recording by hand; LiveRF will not stop it")
@@ -286,6 +319,80 @@ class LiveRFMixin:
         self.lbl_run.setText("Idle")
         self.lbl_oe.setText("Open Ephys recording cancelled")
         self._log("Open Ephys: %s" % reason)
+
+    # ------------------------------------------------------------------ run files to LiveRF
+    def _files_playing(self):
+        """True while a stimulus is on the screen: sending waits (the stimulus PC does nothing else then)."""
+        return bool(self.running) and self._oe_wait is None
+
+    def _files_sender(self):
+        host = self.lrf.peer[0] if self.lrf is not None else self.s.get("liverf", {}).get("host", "127.0.0.1")
+        if self._files is None:
+            self._files = run_files.Sender(host, self._files_port, busy=self._files_playing)
+        else:
+            self._files.set_host(host, self._files_port)
+        return self._files
+
+    def _files_run_done(self, d):
+        """After every run: if LiveRF recorded it in Open Ephys, queue its files."""
+        base = d.get("base") or ""
+        run = os.path.basename(base)
+        if not run or run not in self._files_recorded:
+            return
+        self._files_recorded.discard(run)
+        if not self.cb_files.isChecked():
+            return
+        if self.lrf is None or FILES_CAP not in self._lrf_peer_caps:
+            self._log("Files of %s stay here: this LiveRF does not take run files (LiveRF 1.2 or later, and the box in "
+                      "its Setup → Connections)" % run)
+            return
+        self._files_wait.append([run, base, time.time()])
+
+    def _files_poll(self, now):
+        for w in [w for w in self._files_wait if now - w[2] >= FILES_DELAY_S and not getattr(self, "recording", False)
+                  or now - w[2] >= 20.0]:
+            self._files_wait.remove(w)
+            self._files_sender().add(w[0], w[1])
+            self._log("Sending the files of %s to LiveRF…" % w[0])
+        if self._files is None:
+            return
+        for ev in self._files.events():
+            if ev[0] == "log":
+                self._log(ev[1])
+                continue
+            _, run, ok, info = ev
+            if ok:
+                new = [f for f in info["files"] if not f["already_there"]]
+                self._log("Files of %s are with its recording: %d file%s, %.0f MB in %.0f s → %s" % (
+                    run, len(new), "" if len(new) == 1 else "s", info["bytes"] / 1e6, info["seconds"],
+                    info.get("folder") or "LiveRF"))
+            else:
+                self._log("⚠ Files of %s NOT sent to LiveRF: %s%s" % (
+                    run, info.get("reason"),
+                    " - they are still here; 'Send unsent recorded runs' tries again" if info.get("retry") else ""))
+        st = self._files.state
+        if st["run"]:
+            pct = 100.0 * st["done"] / st["size"] if st["size"] else 0.0
+            self.lbl_files.setText("%s %s%s  %.0f %%" % ("waiting (stimulus playing):" if self._files_playing() else
+                                                         "sending", st["file"],
+                                                         " (+%d runs)" % (st["queued"] - 1) if st["queued"] > 1 else "", pct))
+        elif self.lbl_files.text().startswith(("sending", "waiting")):
+            self.lbl_files.setText("")
+
+    def _files_send_unsent(self):
+        if self.lrf is None or not self.lrf.connected() or FILES_CAP not in self._lrf_peer_caps:
+            self._log("⚠ Cannot send run files: LiveRF is not connected, or it does not take run files")
+            return
+        folder = os.path.dirname(self._out_base("rfm"))
+        queued = {w[0] for w in self._files_wait}
+        now_running = os.path.basename(self.run_base or "") if self.running else ""
+        runs = [(r, b) for r, b in run_files.unsent_recorded_runs(folder) if r not in queued and r != now_running]
+        if not runs:
+            self._log("No unsent recorded runs in %s" % folder)
+            return
+        self._log("Sending %d unsent recorded run%s from %s" % (len(runs), "" if len(runs) == 1 else "s", folder))
+        for r, b in runs:
+            self._files_sender().add(r, b)
 
     # ------------------------------------------------------------------ sparse noise on request
     def _lrf_play_stimulus(self, m):
@@ -559,6 +666,9 @@ class LiveRFMixin:
                                                      "ttl_edges", "events", "ttl_sent", "error")})
 
     def _lrf_close(self):
+        if getattr(self, "_files", None) is not None:
+            self._files.close()
+            self._files = None
         if getattr(self, "lrf", None) is not None:
             self.lrf.close()
             self.lrf = None

@@ -566,6 +566,8 @@ class ScreenPreview(QtWidgets.QWidget):
         sw, sh = size
         aspect = sw / float(sh)
         W = int(max(160, min(640, self.width())))
+        if any(pr.kind == "dots" for pr in d.get("prims", [])):
+            W = min(W, 320)                  # dot fields cost more to redraw here; the screen itself is unaffected
         H = int(round(W / aspect))
         k = W / float(sw)
         prims = []

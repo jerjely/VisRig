@@ -237,7 +237,7 @@ class MainWindow(LiveRFMixin, QtWidgets.QMainWindow):
             it.setData(QtCore.Qt.UserRole, s.name)
             it.setToolTip(s.description)
             self.stim_list.addItem(it)
-        self.stim_list.setMaximumHeight(116)
+        self.stim_list.setMaximumHeight(134)
         self.stim_list.currentItemChanged.connect(self._stim_changed)
         self.stim_list.currentItemChanged.connect(lambda *_: self._update_name())
         sl.addWidget(self.stim_list)
@@ -1460,6 +1460,7 @@ class MainWindow(LiveRFMixin, QtWidgets.QMainWindow):
     def _run_done(self, d):
         try:
             self._lrf_run_end(d)
+            self._files_run_done(d)
         except Exception as e:
             self._log("⚠ LiveRF link: %s" % e)
         QtCore.QTimer.singleShot(300, self._update_name)        # the next number
