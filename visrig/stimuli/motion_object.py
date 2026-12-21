@@ -8,6 +8,10 @@ and the two sets together are statistically one field. Only the motion shows it.
 Conditions (each can be switched off), every one at each direction and speed:
   OBJECT      the patch moves, the background stands still
   OPPOSITE    the patch moves, the background moves the other way at the same speed
+  JITTER      the patch moves smoothly, the whole background jitters: it jumps to and fro along the
+              motion axis in random steps (as the image does under small eye movements). The steps come
+              in brief pulses instead of a steady drift, so the patch and the background move at
+              different moments.
   FIELD       control: the whole field moves together - the same local motion, but no object
   LUMINANCE   control: a plain dark (or light) disc of the same size moves over the still dots
 
@@ -30,8 +34,9 @@ import random
 from .base import END, Frame, Param, Stimulus, circle, dots, parse_floats
 
 P = Param
-CONDITIONS = (("cond_object", "OBJECT"), ("cond_opposite", "OPPOSITE"), ("cond_field", "FIELD"),
-              ("cond_lum", "LUMINANCE"))
+CONDITIONS = (("cond_object", "OBJECT"), ("cond_opposite", "OPPOSITE"), ("cond_jitter", "JITTER"),
+              ("cond_field", "FIELD"), ("cond_lum", "LUMINANCE"))
+WITH_PATCH = ("OBJECT", "OPPOSITE", "JITTER")
 
 
 class MotionObject(Stimulus):
@@ -56,6 +61,13 @@ class MotionObject(Stimulus):
         P("speeds", "Speeds (deg/s)", "floats", [30.0], group="Motion"),
         P("cond_object", "Patch moves, background still", "bool", True, group="Conditions"),
         P("cond_opposite", "Patch and background move opposite ways", "bool", True, group="Conditions"),
+        P("cond_jitter", "Patch moves, background jitters", "bool", True, "the background jumps to and fro along "
+          "the motion axis in random steps", group="Conditions"),
+        P("jitter_rate", "Background jitter: steps per second", "float", 15.0, minimum=1, maximum=120,
+          group="Conditions"),
+        P("jitter_step", "Background jitter: step (deg, 0 = speed / rate)", "float", 0.0, "0 gives the "
+          "jittering background the same mean speed as the drifting one", minimum=0, maximum=30,
+          group="Conditions"),
         P("cond_field", "Control: whole field moves", "bool", True, group="Conditions"),
         P("cond_lum", "Control: plain disc (brightness) moves", "bool", True, group="Conditions"),
         P("lum_level", "Plain disc luminance (-1..1)", "float", -1.0, "-1 black, +1 white", minimum=-1, maximum=1,
@@ -119,7 +131,7 @@ class MotionObject(Stimulus):
 
         def waiting(t):
             """What is on the screen in the pause before trial t."""
-            if t is not None and t["condition"] in ("OBJECT", "OPPOSITE"):
+            if t is not None and t["condition"] in WITH_PATCH:
                 return with_patch(t["start"], t["patch_seed"])
             return (field(),)
 
@@ -139,13 +151,29 @@ class MotionObject(Stimulus):
             cond, v, ux, uy = t["condition"], t["speed"], t["ux"], t["uy"]
             nf = max(1, ctx.n(travel / v))
             b0 = (bg[0], bg[1])
+            # JITTER: the background's displacement along the motion axis in every frame of the trial -
+            # a random walk that takes one step of +-jit_step every jit_hold frames (seeded per trial)
+            jit, jit_step, jit_hold = None, 0.0, 1
+            if cond == "JITTER":
+                jit_hold = max(1, int(round(1.0 / (float(p["jitter_rate"]) * dt))))
+                jit_step = float(p["jitter_step"]) or v * jit_hold * dt
+                jr = random.Random(t["patch_seed"] ^ 0x2545F491)
+                jit, off = [], 0.0
+                for i in range(nf):
+                    if i and i % jit_hold == 0:
+                        off += jit_step if jr.random() < 0.5 else -jit_step
+                    jit.append(off)
             lab = "%s %g deg, %g deg/s" % (cond.lower(), t["direction"], v)
             ev = {"stimType": "MOTION_OBJECT", "condition": cond, "direction": t["direction"], "speed": v,
                   "azi": cx, "ele": cy, "travel": travel, "diameter": p["diameter"], "dot_size": d,
                   "density": dens, "contrast": con, "start_azi": t["start"][0], "start_ele": t["start"][1],
                   "end_azi": t["start"][0] + v * (nf - 1) * dt * ux, "end_ele": t["start"][1] + v * (nf - 1) * dt * uy,
                   "background_speed": {"OPPOSITE": -v, "FIELD": v}.get(cond, 0.0),
-                  "background_seed": bg_seed, "patch_seed": t["patch_seed"] if cond in ("OBJECT", "OPPOSITE") else None,
+                  "background": {"OPPOSITE": "drift", "FIELD": "drift", "JITTER": "jitter"}.get(cond, "still"),
+                  "jitter_step": jit_step if cond == "JITTER" else None,
+                  "jitter_rate": 1.0 / (jit_hold * dt) if cond == "JITTER" else None,
+                  "jitter_seed": (t["patch_seed"] ^ 0x2545F491) if cond == "JITTER" else None,
+                  "background_seed": bg_seed, "patch_seed": t["patch_seed"] if cond in WITH_PATCH else None,
                   "lum_level": p["lum_level"] if cond == "LUMINANCE" else None,
                   "duration": nf * dt, "repeat": t["repeat"], "trial": k}
             for i in range(nf):
@@ -159,6 +187,8 @@ class MotionObject(Stimulus):
                 else:
                     if cond == "OPPOSITE":
                         bg[0], bg[1] = b0[0] - s * ux, b0[1] - s * uy
+                    elif cond == "JITTER":
+                        bg[0], bg[1] = b0[0] + jit[i] * ux, b0[1] + jit[i] * uy
                     prims = with_patch(pos, t["patch_seed"])
                 yield Frame(prims, True, True, ev if i == 0 else None, lab)
         for i in range(n_iti):

@@ -53,7 +53,7 @@ def _stimuli(log):
     log.w("Stimuli")
     c = Context(fps=60.0, width_px=1600, height_px=900, ppd=9.41)
     expect = {"baden": 21000, "grating": 86401, "sc_battery": 35681, "spontaneous": 36001, "sync_test": 3600,
-              "motion_object": 57961}
+              "motion_object": 72361}
     for name, n_exp in expect.items():
         st = stimuli.get(name)
         n = st.count_frames(st.clean({}), c)
@@ -383,9 +383,9 @@ def _motion_object(log, c):
     moving = np.zeros(len(fr), bool)
     for (a, _), b in zip(on, off):
         moving[a:b] = True
-    log.check(len(fr) == m.count_frames(p, c) and len(on) == len(off) == 64 and per_rep[0] == per_rep[1]
-              and len(set(per_rep[0])) == 32 and durs == {(30.0, 120), (60.0, 60)} and bool((ttl == moving).all()),
-              "Motion object: 4 conditions x 4 directions x 2 speeds x 2 repeats = 64 trials, 60 deg path takes "
+    log.check(len(fr) == m.count_frames(p, c) and len(on) == len(off) == 80 and per_rep[0] == per_rep[1]
+              and len(set(per_rep[0])) == 40 and durs == {(30.0, 120), (60.0, 60)} and bool((ttl == moving).all()),
+              "Motion object: 5 conditions x 4 directions x 2 speeds x 2 repeats = 80 trials, 60 deg path takes "
               "2 s at 30 deg/s and 1 s at 60 deg/s, TTL high exactly while something moves")
     a, e = next((a, e) for a, e in on if e["condition"] == "OBJECT")
     mid = fr[a + (off[[x[0] for x in on].index(a)] - a) // 2]
@@ -397,6 +397,20 @@ def _motion_object(log, c):
     log.check(crossed and same and still_before,
               "Motion object: the patch is at the path centre mid-trial, keeps the same dots all the way, and "
               "waits unseen at its start before the trial (first moving frame = last still frame)")
+    # jittering background: the patch glides, the background jumps +-(speed / rate) every 4th frame (15 Hz at 60 fps)
+    a, e = next((a, e) for a, e in on if e["condition"] == "JITTER" and e["speed"] == 30.0 and e["direction"] == 0.0)
+    b = off[[x[0] for x in on].index(a)]
+    bgx = np.array([f.prims[0].x for f in fr[a:b]])
+    px = np.array([f.prims[1].x for f in fr[a:b]])
+    st = np.diff(bgx)
+    at = np.flatnonzero(np.abs(st) > 1e-9) + 1
+    log.check(bool(np.allclose(np.diff(px), 30.0 / 60.0)) and len(at) > 10 and bool((at % 4 == 0).all())
+              and bool(np.allclose(np.abs(st[at - 1]), 2.0)) and (st > 0).any() and (st < 0).any()
+              and abs(e["jitter_step"] - 2.0) < 1e-9 and abs(e["jitter_rate"] - 15.0) < 1e-9
+              and e["background"] == "jitter" and fr[a - 1].prims == fr[a].prims,
+              "Motion object, jittering background: the patch glides at 30 deg/s while the background jumps 2 deg "
+              "to or fro every 4th frame (15 steps/s, %d steps in the trial, both ways), logged with step, rate "
+              "and seed" % len(at))
     # coverage and light / dark balance inside the patch against the rest of the screen, over many dot fields
     g = Geometry(width_px=320, height_px=180, width_cm=43.0, distance_cm=16.0)
     xs = (np.arange(320) + 0.5 - 160) / g.ppd
@@ -405,7 +419,7 @@ def _motion_object(log, c):
     acc = np.zeros((2, 3))
     for seed in range(24):
         f = next(f for f in m.frames(m.clean({"lead": 0, "n_reps": 1, "cond_opposite": False, "cond_field": False,
-                                              "cond_lum": False, "travel": 0.001, "speeds": "30",
+                                              "cond_lum": False, "cond_jitter": False, "travel": 0.001, "speeds": "30",
                                               "directions": "0", "azi": 0, "ele": 0, "diameter": 30}),
                                      type(c)(fps=60.0, width_px=320, height_px=180, ppd=g.ppd, seed=seed))
                  if len(f.prims) == 2)
